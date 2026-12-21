@@ -6,6 +6,10 @@
                 android:id="@+id/not_selectable"
                 android:checkable="true"
                 android:title="@string/not_selectable" />
+            <item
+                android:id="@+id/hide_timeout"
+                android:checkable="true"
+                android:title="@string/hide_timeout" />
         </menu>
     </item>
     <item android:title="@string/mode">
@@ -42,6 +46,13 @@
             </group>
         </menu>
     </item>
+    <item
+        android:id="@+id/delay_test_settings"
+        android:title="@string/delay_test_settings" />
+    <item
+        android:id="@+id/auto_sort_by_delay"
+        android:checkable="true"
+        android:title="@string/auto_sort_by_delay" />
     <item android:title="@string/sort">
         <menu>
             <group android:checkableBehavior="single">

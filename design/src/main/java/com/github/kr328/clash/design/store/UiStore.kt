@@ -62,6 +62,38 @@ class UiStore(context: Context) {
         defaultValue = ""
     )
 
+    // Delay test settings. An empty test URL means: use the URL/timeout
+    // from the profile itself (legacy provider health check).
+    var proxyTestUrl: String by store.string(
+        key = "proxy_test_url",
+        defaultValue = "https://www.gstatic.com/generate_204"
+    )
+
+    var proxyTestTimeoutSec: Int by store.int(
+        key = "proxy_test_timeout_sec",
+        defaultValue = 5
+    )
+
+    // 0 = off, otherwise seconds between automatic delay tests of the
+    // currently displayed group while the proxy page is in foreground.
+    var proxyAutoTestIntervalSec: Int by store.int(
+        key = "proxy_auto_test_interval_sec",
+        defaultValue = 0
+    )
+
+    // Hide proxies that were tested and timed out (the currently used
+    // proxy is always kept visible).
+    var proxyHideTimeout: Boolean by store.boolean(
+        key = "proxy_hide_timeout",
+        defaultValue = false
+    )
+
+    // After a manual group delay test, sort the list by delay.
+    var proxyAutoSortByDelay: Boolean by store.boolean(
+        key = "proxy_auto_sort_by_delay",
+        defaultValue = true
+    )
+
     var accessControlSort: AppInfoSort by store.enum(
         key = "access_control_sort",
         defaultValue = AppInfoSort.Label,

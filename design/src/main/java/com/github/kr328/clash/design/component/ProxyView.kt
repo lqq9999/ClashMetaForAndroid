@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.view.MotionEvent
 import android.view.View
 import com.github.kr328.clash.common.compat.getDrawableCompat
 import com.github.kr328.clash.design.store.UiStore
@@ -18,6 +19,20 @@ class ProxyView(
     }
 
     var state: ProxyViewState? = null
+
+    // X of the last touch, used to tell a tap on the delay area (right
+    // side of the card) apart from a tap that selects the proxy.
+    var lastTouchX: Float = 0f
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+            event.actionMasked == MotionEvent.ACTION_UP
+        ) {
+            lastTouchX = event.x
+        }
+
+        return super.onTouchEvent(event)
+    }
     constructor(context: Context) : this(context, ProxyViewConfig(context, 2))
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val state = state ?: return super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -164,7 +179,7 @@ class ProxyView(
 
         paint.textSize = state.config.textSize
         paint.isAntiAlias = true
-        paint.color = state.controls
+        paint.color = state.delayColor
 
         // draw delay
         canvas.apply {
@@ -173,6 +188,8 @@ class ProxyView(
 
             drawText(state.delayText, 0, delayCount, x, y, paint)
         }
+
+        paint.color = state.controls
 
         // draw title
         canvas.apply {

@@ -66,12 +66,25 @@ func queryGroup(name C.c_string, sortMode C.c_string) *C.char {
 }
 
 //export healthCheck
-func healthCheck(completable unsafe.Pointer, name C.c_string) {
-	go func(name string) {
-		tunnel.HealthCheck(name)
+func healthCheck(completable unsafe.Pointer, name, url C.c_string, timeoutMs C.int) {
+	go func(name, url string, timeoutMs int) {
+		tunnel.HealthCheck(name, url, timeoutMs)
 
 		C.complete(completable, nil)
-	}(C.GoString(name))
+
+		C.release_object(completable)
+	}(C.GoString(name), C.GoString(url), int(timeoutMs))
+}
+
+//export healthCheckProxy
+func healthCheckProxy(completable unsafe.Pointer, name, url C.c_string, timeoutMs C.int) {
+	go func(name, url string, timeoutMs int) {
+		tunnel.HealthCheckProxy(name, url, timeoutMs)
+
+		C.complete(completable, nil)
+
+		C.release_object(completable)
+	}(C.GoString(name), C.GoString(url), int(timeoutMs))
 }
 
 //export healthCheckAll

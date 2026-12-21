@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.viewpager2.widget.ViewPager2
 import com.github.kr328.clash.core.model.Proxy
+import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.design.adapter.ProxyAdapter
 import com.github.kr328.clash.design.adapter.ProxyPageAdapter
@@ -33,9 +34,10 @@ class ProxyDesign(
         object ReLaunch : Request()
 
         data class PatchMode(val mode: TunnelState.Mode?) : Request()
-        data class Reload(val index: Int) : Request()
+        data class Reload(val index: Int, val sort: ProxySort? = null) : Request()
         data class Select(val index: Int, val name: String) : Request()
-        data class UrlTest(val index: Int) : Request()
+        data class UrlTest(val index: Int, val manual: Boolean = true) : Request()
+        data class UrlTestProxy(val index: Int, val name: String) : Request()
     }
 
     private val binding = DesignProxyBinding
@@ -63,16 +65,24 @@ class ProxyDesign(
 
     override val root: View = binding.root
 
+    // Proxies with a single-proxy delay test currently running; their
+    // delay area shows an ellipsis until the result reload arrives.
+    private val testingProxies = mutableSetOf<String>()
+
     suspend fun updateGroup(
         position: Int,
         proxies: List<Proxy>,
         selectable: Boolean,
         parent: ProxyState,
-        links: Map<String, ProxyState>
+        links: Map<String, ProxyState>,
+        keepUrlTesting: Boolean = false
     ) {
-        adapter.updateAdapter(position, proxies, selectable, parent, links)
+        adapter.updateAdapter(position, proxies, selectable, parent, links, testingProxies)
 
-        adapter.states[position].urlTesting = false
+        // Progressive reloads during a delay test must not clear the
+        // progress state; only the final reload after the test does.
+        if (!keepUrlTesting)
+            adapter.states[position].urlTesting = false
 
         updateUrlTestButtonStatus()
     }
@@ -116,9 +126,15 @@ class ProxyDesign(
                     surface,
                     config,
                     List(groupNames.size) { index ->
-                        ProxyAdapter(config) { name ->
-                            requests.trySend(Request.Select(index, name))
-                        }
+                        ProxyAdapter(
+                            config,
+                            clicked = { name ->
+                                requests.trySend(Request.Select(index, name))
+                            },
+                            delayClicked = { name ->
+                                requests.trySend(Request.UrlTestProxy(index, name))
+                            }
+                        )
                     }
                 ) {
                     if (it == currentItem)
@@ -134,6 +150,10 @@ class ProxyDesign(
 
                     override fun onPageSelected(position: Int) {
                         uiStore.proxyLastGroup = groupNames[position]
+
+                        // Refresh so delay results measured on another
+                        // page (or by auto test) are not stale here.
+                        requests.trySend(Request.Reload(position))
                     }
                 })
             }
@@ -151,12 +171,29 @@ class ProxyDesign(
         }
     }
 
-    fun requestUrlTesting() {
+    fun requestUrlTesting(manual: Boolean = true) {
+        if (urlTesting)
+            return
+
         urlTesting = true
 
-        requests.trySend(Request.UrlTest(binding.pagesView.currentItem))
+        requests.trySend(Request.UrlTest(binding.pagesView.currentItem, manual))
 
         updateUrlTestButtonStatus()
+    }
+
+    fun setProxyTesting(index: Int, name: String, testing: Boolean) {
+        if (testing) {
+            testingProxies.add(name)
+        } else {
+            testingProxies.remove(name)
+        }
+
+        adapter.setProxyTesting(index, name, testing)
+    }
+
+    fun isProxyTesting(name: String): Boolean {
+        return name in testingProxies
     }
 
     private fun updateUrlTestButtonStatus() {

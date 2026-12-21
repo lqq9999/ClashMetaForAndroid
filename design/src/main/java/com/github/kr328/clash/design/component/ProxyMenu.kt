@@ -1,9 +1,16 @@
 package com.github.kr328.clash.design.component
 
 import android.content.Context
+import android.text.InputType
 import android.view.MenuItem
 import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.TextView
 import androidx.appcompat.widget.PopupMenu
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.design.ProxyDesign
@@ -12,7 +19,7 @@ import com.github.kr328.clash.design.store.UiStore
 import kotlinx.coroutines.channels.Channel
 
 class ProxyMenu(
-    context: Context,
+    private val context: Context,
     menuView: View,
     mode: TunnelState.Mode?,
     private val uiStore: UiStore,
@@ -82,10 +89,99 @@ class ProxyMenu(
             R.id.rule_mode -> {
                 requests.trySend(ProxyDesign.Request.PatchMode(TunnelState.Mode.Rule))
             }
+            R.id.delay_test_settings -> {
+                showDelayTestSettings()
+            }
+            R.id.hide_timeout -> {
+                uiStore.proxyHideTimeout = item.isChecked
+
+                requests.trySend(ProxyDesign.Request.ReloadAll)
+            }
+            R.id.auto_sort_by_delay -> {
+                uiStore.proxyAutoSortByDelay = item.isChecked
+            }
             else -> return false
         }
 
         return true
+    }
+
+    private fun showDelayTestSettings() {
+        val density = context.resources.displayMetrics.density
+        val padding = (20 * density).toInt()
+        val spacing = (12 * density).toInt()
+
+        fun label(resId: Int): TextView {
+            return TextView(context).apply {
+                setText(resId)
+                setPadding(0, spacing, 0, 0)
+            }
+        }
+
+        val urlInput = EditText(context).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
+            hint = context.getString(R.string.delay_test_url_hint)
+            setText(uiStore.proxyTestUrl)
+            setSelection(text.length)
+        }
+
+        val timeoutInput = EditText(context).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+            setText(uiStore.proxyTestTimeoutSec.toString())
+            setSelection(text.length)
+        }
+
+        val intervals = listOf(0, 30, 60, 300)
+        val intervalLabels = listOf(
+            R.string.auto_test_off,
+            R.string.auto_test_30s,
+            R.string.auto_test_1m,
+            R.string.auto_test_5m
+        )
+        val intervalGroup = RadioGroup(context).apply {
+            orientation = RadioGroup.VERTICAL
+
+            intervals.forEachIndexed { index, interval ->
+                addView(RadioButton(context).apply {
+                    id = View.generateViewId()
+                    tag = interval
+                    setText(intervalLabels[index])
+                    isChecked = uiStore.proxyAutoTestIntervalSec == interval
+                })
+            }
+        }
+
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, 0, padding, 0)
+
+            addView(label(R.string.delay_test_url))
+            addView(urlInput)
+            addView(label(R.string.delay_test_timeout_sec))
+            addView(timeoutInput)
+            addView(label(R.string.delay_auto_test_interval))
+            addView(intervalGroup)
+        }
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.delay_test_settings)
+            .setView(content)
+            .setPositiveButton(R.string.save) { _, _ ->
+                uiStore.proxyTestUrl = urlInput.text.toString().trim()
+                uiStore.proxyTestTimeoutSec =
+                    timeoutInput.text.toString().toIntOrNull()?.coerceIn(1, 30) ?: 5
+
+                val checked = intervalGroup.findViewById<RadioButton>(
+                    intervalGroup.checkedRadioButtonId
+                )
+                uiStore.proxyAutoTestIntervalSec = checked?.tag as? Int ?: 0
+
+                requests.trySend(ProxyDesign.Request.ReloadAll)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     init {
@@ -93,6 +189,8 @@ class ProxyMenu(
 
         menu.menu.apply {
             findItem(R.id.not_selectable).isChecked = uiStore.proxyExcludeNotSelectable
+            findItem(R.id.hide_timeout).isChecked = uiStore.proxyHideTimeout
+            findItem(R.id.auto_sort_by_delay).isChecked = uiStore.proxyAutoSortByDelay
 
             when (uiStore.proxyLine){
                 1 -> findItem(R.id.single).isChecked = true

@@ -27,6 +27,7 @@ type Proxy struct {
 	Subtitle string `json:"subtitle"`
 	Type     string `json:"type"`
 	Delay    int    `json:"delay"`
+	Tested   bool   `json:"tested"`
 	IsGroup  bool   `json:"isGroup"`
 }
 
@@ -183,13 +184,7 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 				}
 			}
 		}
-		testURL := "https://www.gstatic.com/generate_204"
-		for k := range p.ExtraDelayHistories() {
-			if len(k) > 0 {
-				testURL = k
-				break
-			}
-		}
+		delay, tested := delayOf(p)
 		_, isGroup := p.Adapter().(outboundgroup.ProxyGroup)
 
 		result = append(result, &Proxy{
@@ -197,7 +192,8 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 			Title:    strings.TrimSpace(title),
 			Subtitle: strings.TrimSpace(subtitle),
 			Type:     p.Type().String(),
-			Delay:    int(p.LastDelayForTestUrl(testURL)),
+			Delay:    delay,
+			Tested:   tested,
 			IsGroup:  isGroup,
 		})
 	}
@@ -224,13 +220,7 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 				}
 			}
 
-			testURL := "https://www.gstatic.com/generate_204"
-			for k := range px.ExtraDelayHistories() {
-				if len(k) > 0 {
-					testURL = k
-					break
-				}
-			}
+			delay, tested := delayOf(px)
 			_, isGroup := px.Adapter().(outboundgroup.ProxyGroup)
 
 			result = append(result, &Proxy{
@@ -238,11 +228,42 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 				Title:    strings.TrimSpace(title),
 				Subtitle: strings.TrimSpace(subtitle),
 				Type:     px.Type().String(),
-				Delay:    int(px.LastDelayForTestUrl(testURL)),
+				Delay:    delay,
+				Tested:   tested,
 				IsGroup:  isGroup,
 			})
 		}
 	}
 
 	return result
+}
+
+// delayOf returns the last delay recorded for the preferred test URL,
+// falling back to the default test URL. tested reports whether any history
+// exists for the URL the delay came from, so the UI can tell a timeout
+// (tested, delay 65535) apart from a proxy that was never tested.
+func delayOf(p C.Proxy) (int, bool) {
+	url := PreferredTestURL()
+
+	if hasDelayHistory(p, url) {
+		return int(p.LastDelayForTestUrl(url)), true
+	}
+
+	if url != defaultTestURL && hasDelayHistory(p, defaultTestURL) {
+		return int(p.LastDelayForTestUrl(defaultTestURL)), true
+	}
+
+	return int(p.LastDelayForTestUrl(url)), false
+}
+
+func hasDelayHistory(p C.Proxy, url string) bool {
+	if h, ok := p.(interface {
+		DelayHistoryForTestUrl(string) []C.DelayHistory
+	}); ok {
+		return len(h.DelayHistoryForTestUrl(url)) > 0
+	}
+
+	state, ok := p.ExtraDelayHistories()[url]
+
+	return ok && len(state.History) > 0
 }

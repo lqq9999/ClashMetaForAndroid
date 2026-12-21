@@ -5,6 +5,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import com.github.kr328.clash.core.model.Proxy
+import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.model.ProxyState
 import kotlin.math.absoluteValue
 import kotlin.math.max
@@ -13,7 +14,8 @@ class ProxyViewState(
     val config: ProxyViewConfig,
     val proxy: Proxy,
     private val parent: ProxyState,
-    private val link: ProxyState?
+    private val link: ProxyState?,
+    var testing: Boolean = false
 ) {
     val paint = Paint()
     val rect = Rect()
@@ -22,10 +24,13 @@ class ProxyViewState(
     var title: String = ""
     var subtitle: String = ""
     var delayText: String = ""
+    var delayColor: Int = config.unselectedControl
     var background: Int = config.unselectedBackground
     var controls: Int = config.unselectedControl
 
     private var delay: Int = 0
+    private var tested: Boolean = false
+    private var wasTesting: Boolean = false
     private var selected: Boolean = false
     private var parentNow: String = ""
     private var linkNow: String? = null
@@ -56,9 +61,45 @@ class ProxyViewState(
             subtitle = proxy.subtitle
         }
 
-        if (delay != proxy.delay) {
+        if (delay != proxy.delay || tested != proxy.tested || wasTesting != testing) {
             delay = proxy.delay
-            delayText = if (proxy.delay in 0..Short.MAX_VALUE) proxy.delay.toString() else ""
+            tested = proxy.tested
+            wasTesting = testing
+
+            if (testing) {
+                delayText = "…"
+                delayColor = config.unselectedControl
+            } else {
+                // Color grade: green < 200ms, yellow-green < 500ms,
+                // orange < 1000ms, red above that; a tested proxy with no
+                // delay is a timeout, an untested one shows nothing.
+                when {
+                    !proxy.tested -> {
+                        delayText = ""
+                        delayColor = config.unselectedControl
+                    }
+                    proxy.delay >= 65535 -> {
+                        delayText = config.context.getString(R.string.delay_timeout)
+                        delayColor = Color.rgb(0xE5, 0x39, 0x35)
+                    }
+                    proxy.delay < 200 -> {
+                        delayText = proxy.delay.toString()
+                        delayColor = Color.rgb(0x43, 0xA0, 0x47)
+                    }
+                    proxy.delay < 500 -> {
+                        delayText = proxy.delay.toString()
+                        delayColor = Color.rgb(0xC0, 0xCA, 0x33)
+                    }
+                    proxy.delay < 1000 -> {
+                        delayText = proxy.delay.toString()
+                        delayColor = Color.rgb(0xFB, 0x8C, 0x00)
+                    }
+                    else -> {
+                        delayText = proxy.delay.toString()
+                        delayColor = Color.rgb(0xE5, 0x39, 0x35)
+                    }
+                }
+            }
         }
 
         if (parentNow !== parent.now) {

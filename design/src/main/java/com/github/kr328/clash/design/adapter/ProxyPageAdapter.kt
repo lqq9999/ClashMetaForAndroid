@@ -30,13 +30,14 @@ class ProxyPageAdapter(
         proxies: List<Proxy>,
         selectable: Boolean,
         parent: ProxyState,
-        links: Map<String, ProxyState>
+        links: Map<String, ProxyState>,
+        testingProxies: Set<String> = emptySet()
     ) {
         val states = withContext(Dispatchers.Default) {
             proxies.map {
                 val link = if (it.isGroup) links[it.name] else null
 
-                ProxyViewState(config, it, parent, link)
+                ProxyViewState(config, it, parent, link, it.name in testingProxies)
             }
         }
 
@@ -48,6 +49,15 @@ class ProxyPageAdapter(
 
             requestRedrawVisible()
         }
+    }
+
+    fun setProxyTesting(position: Int, name: String, testing: Boolean) {
+        adapters[position].states.forEach {
+            if (it.proxy.name == name)
+                it.testing = testing
+        }
+
+        requestRedrawVisible()
     }
 
     fun requestRedrawVisible() {

@@ -9,6 +9,7 @@ import com.github.kr328.clash.design.component.ProxyViewState
 class ProxyAdapter(
     private val config: ProxyViewConfig,
     private val clicked: (String) -> Unit,
+    private val delayClicked: (String) -> Unit = {},
 ) : RecyclerView.Adapter<ProxyAdapter.Holder>() {
     class Holder(val view: ProxyView) : RecyclerView.ViewHolder(view)
 
@@ -26,13 +27,19 @@ class ProxyAdapter(
             state = current
 
             setOnClickListener {
-                clicked(current.proxy.name)
+                // Tapping the delay area (right quarter of the card)
+                // tests this single proxy; tapping anywhere else selects
+                // it. The delay area also works in groups whose members
+                // cannot be selected directly.
+                if (lastTouchX >= width * 0.75f) {
+                    delayClicked(current.proxy.name)
+                } else if (selectable) {
+                    clicked(current.proxy.name)
+                }
             }
 
-            val isSelector = selectable
-
-            isFocusable = isSelector
-            isClickable = isSelector
+            isFocusable = selectable
+            isClickable = true
 
             current.update(true)
         }
