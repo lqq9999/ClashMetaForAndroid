@@ -37,10 +37,6 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         // groups are progressive refreshes and must keep the progress UI.
         val testingIndices = mutableSetOf<Int>()
 
-        // Last enter/switch auto-test time per group, so flipping
-        // between pages does not re-test the same group repeatedly.
-        val lastEnterAutoTestAt = LongArray(names.size)
-
         val design = ProxyDesign(
             this,
             mode,
@@ -51,11 +47,16 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         )
 
         // Auto-test a group when it becomes the displayed page (on
-        // entering the proxy page or switching to it), at most once
-        // per minute per group. Treated as a manual test, so the
-        // sort-by-delay-after-test setting applies; the timed
-        // continuous rounds below stay manual = false and never
-        // re-sort.
+        // entering the proxy page or switching to it), unless that
+        // group was already whole-group tested within the last
+        // 5 minutes. The last-test time is persisted per profile +
+        // group (recorded when any group test finishes: manual,
+        // enter/switch auto, or timed continuous), so leaving and
+        // re-entering the page does not re-test fresh delays. A
+        // manual tap on the lightning button always tests. Treated
+        // as a manual test, so the sort-by-delay-after-test setting
+        // applies; the timed continuous rounds below stay
+        // manual = false and never re-sort.
         fun maybeAutoTestOnEnter(index: Int) {
             if (!uiStore.proxyAutoTestOnEnter || !activityStarted)
                 return
@@ -64,14 +65,13 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 return
 
             val now = System.currentTimeMillis()
+            val lastTestAt =
+                uiStore.proxyGroupLastTestAt(activeProfileUuid, names[index])
 
-            if (now - lastEnterAutoTestAt[index] < 60_000L)
+            // A timestamp in the future (clock changed) counts as
+            // stale rather than blocking auto tests indefinitely.
+            if (lastTestAt in 1..now && now - lastTestAt < 5 * 60_000L)
                 return
-
-            // Record even if a group test is already running (started
-            // manually or by the timed rounds): its results are fresh,
-            // so there is nothing to gain from re-testing right after.
-            lastEnterAutoTestAt[index] = now
 
             design.requestUrlTestingAt(index, manual = true)
         }
@@ -169,7 +169,19 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         }
                         is ProxyDesign.Request.Reload -> {
                             val keepUrlTesting = it.index in testingIndices
-                            val sort = it.sort ?: uiStore.proxySort
+
+                            // A page that is mid-test keeps the
+                            // configured order even on a ReloadAll
+                            // (e.g. after selecting a proxy in
+                            // another group): delay-sorting it now
+                            // would make the list jump around. The
+                            // test's final reload re-sorts.
+                            val sort = (it.sort ?: uiStore.proxySort).let { s ->
+                                if (s == ProxySort.Delay && keepUrlTesting)
+                                    ProxySort.Default
+                                else
+                                    s
+                            }
 
                             launch {
                                 val group = reloadLock.withPermit {
@@ -261,13 +273,6 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 }
 
                                 design.requestRedrawVisible()
-
-                                // Reload so now/fixed reflect the
-                                // kernel (a pinned but dead proxy is
-                                // not the one actually in use).
-                                design.requests.trySend(
-                                    ProxyDesign.Request.Reload(it.index)
-                                )
                             } else {
                                 withClash {
                                     patchSelector(names[it.index], it.name)
@@ -277,6 +282,21 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
                                 design.requestRedrawVisible()
                             }
+
+                            // Reload every page, not just this one:
+                            // this group also appears as a nested
+                            // sub-group card (subtitle = current
+                            // proxy) in other groups, and those must
+                            // update at once instead of on the next
+                            // page switch. Reload also makes
+                            // now/fixed reflect the kernel (a pinned
+                            // but dead proxy is not the one actually
+                            // in use). Pages mid-test keep their
+                            // progress UI and order via
+                            // testingIndices in the Reload handler.
+                            design.requests.trySend(
+                                ProxyDesign.Request.ReloadAll
+                            )
                         }
                         is ProxyDesign.Request.UrlTest -> {
                             launch {
@@ -316,6 +336,20 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     polling.cancel()
 
                                     testingIndices.remove(it.index)
+
+                                    // Record completion time (not
+                                    // start): the delays are fresh
+                                    // from now, however long the test
+                                    // took. Covers manual, enter/switch
+                                    // auto and timed continuous tests,
+                                    // which all arrive here; the
+                                    // enter/switch auto test checks it
+                                    // to avoid re-testing fresh delays.
+                                    uiStore.setProxyGroupLastTestAt(
+                                        activeProfileUuid,
+                                        names[it.index],
+                                        System.currentTimeMillis()
+                                    )
 
                                     // Only a manual test re-sorts (and
                                     // persists the sort mode); automatic

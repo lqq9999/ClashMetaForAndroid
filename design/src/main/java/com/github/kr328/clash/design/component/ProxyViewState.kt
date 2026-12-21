@@ -34,6 +34,7 @@ class ProxyViewState(
     var controls: Int = config.unselectedControl
 
     private var delay: Int = 0
+    private var delayType: String = ""
     private var tested: Boolean = false
     private var wasTesting: Boolean = false
     private var selected: Boolean = false
@@ -67,12 +68,20 @@ class ProxyViewState(
             subtitle = proxy.subtitle
         }
 
-        if (delay != proxy.delay || tested != proxy.tested || wasTesting != testing) {
+        if (delay != proxy.delay || delayType != proxy.type ||
+            tested != proxy.tested || wasTesting != testing
+        ) {
             delay = proxy.delay
+            delayType = proxy.type
             tested = proxy.tested
             wasTesting = testing
 
-            if (testing) {
+            if (proxy.type == "Reject" || proxy.type == "RejectDrop") {
+                // REJECT always "times out" by design; showing a
+                // timeout label (or testing dots) on it is just noise.
+                delayText = ""
+                delayColor = config.unselectedControl
+            } else if (testing) {
                 delayText = "…"
                 delayColor = config.unselectedControl
             } else {
