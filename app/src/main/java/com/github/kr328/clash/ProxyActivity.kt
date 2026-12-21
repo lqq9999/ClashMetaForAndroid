@@ -102,11 +102,23 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
                     val now = System.currentTimeMillis()
 
+                    // Freshness window: at least 5 minutes, but never
+                    // shorter than this profile's continuous-test
+                    // interval. A profile set to test every 30 minutes
+                    // (e.g. residential nodes) should not get an
+                    // enter-triggered test just because 5 minutes
+                    // passed; a fast interval keeps the 5-minute floor
+                    // so re-entering the page does not spam tests.
+                    val windowMs = maxOf(
+                        5 * 60_000L,
+                        uiStore.proxyAutoTestIntervalSecFor(activeProfileUuid) * 1000L,
+                    )
+
                     // A timestamp in the future (clock changed)
                     // counts as stale rather than fresh forever.
                     val fresh = targets.count {
                         it.lastTestAt in 1..now &&
-                            now - it.lastTestAt < 5 * 60_000L
+                            now - it.lastTestAt < windowMs
                     }
 
                     if (fresh * 10 >= targets.size * 7)
