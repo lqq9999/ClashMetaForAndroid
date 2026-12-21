@@ -1,21 +1,31 @@
 package com.github.kr328.clash.backup
 
-import android.util.Base64
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.ProtocolException
-import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import okhttp3.Credentials
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 class WebDavException(message: String) : IOException(message)
 
 class WebDavFile(val name: String, val lastModified: String)
 
 /**
- * Minimal WebDAV client over HttpURLConnection (no extra
- * dependencies): Basic auth, MKCOL/PUT/PROPFIND/GET/DELETE.
+ * Minimal WebDAV client over OkHttp: Basic auth and the WebDAV
+ * verbs MKCOL, PROPFIND, PUT, GET, DELETE.
+ *
+ * OkHttp is required because Android's HttpURLConnection rejects
+ * MKCOL and PROPFIND in setRequestMethod, and writing its method
+ * field by reflection is blocked by hidden-API restrictions on
+ * real devices. OkHttp sends arbitrary methods natively.
+ *
  * Works with Jianguoyun (dav.jianguoyun.com) app passwords.
  */
 class WebDavClient(
@@ -30,52 +40,28 @@ class WebDavClient(
     val folderUrl: String
         get() = (listOf(base) + folderSegments.map { encodeSegment(it) }).joinToString("/")
 
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
     private fun encodeSegment(segment: String): String =
         URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 
-    /**
-     * Android's HttpURLConnection.setRequestMethod only accepts the
-     * fixed JDK list (GET/POST/HEAD/OPTIONS/PUT/DELETE/TRACE) and
-     * throws ProtocolException("Invalid HTTP method: MKCOL") for
-     * WebDAV verbs. The underlying implementation just sends the
-     * protected `method` field, so set it by reflection as a
-     * fallback (the field is part of the documented SDK surface).
-     */
-    private fun setMethod(connection: HttpURLConnection, method: String) {
-        try {
-            connection.requestMethod = method
-            return
-        } catch (e: ProtocolException) {
-            // Fall through to reflection for MKCOL/PROPFIND.
+    private fun request(url: String): Request.Builder {
+        val builder = try {
+            Request.Builder().url(url)
+        } catch (e: IllegalArgumentException) {
+            throw WebDavException("服务器地址不对：$url（${e.message}）")
         }
-        try {
-            val field = HttpURLConnection::class.java.getDeclaredField("method")
-            field.isAccessible = true
-            field.set(connection, method)
-        } catch (e: Exception) {
-            throw WebDavException(
-                "此系统不支持 WebDAV 方法 $method（${e.javaClass.simpleName}: ${e.message}）"
-            )
-        }
-        if (connection.requestMethod != method) {
-            throw WebDavException("此系统不支持 WebDAV 方法 $method")
-        }
+        return builder
+            .header("Authorization", Credentials.basic(username, password, Charsets.UTF_8))
+            .header("User-Agent", "CMFA-WebDAV-Backup")
     }
 
-    private fun open(url: String, method: String): HttpURLConnection {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        setMethod(connection, method)
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 60_000
-        connection.instanceFollowRedirects = true
-        val credentials = Base64.encodeToString(
-            "$username:$password".toByteArray(Charsets.UTF_8),
-            Base64.NO_WRAP
-        )
-        connection.setRequestProperty("Authorization", "Basic $credentials")
-        connection.setRequestProperty("User-Agent", "CMFA-WebDAV-Backup")
-        return connection
-    }
+    private fun execute(request: Request): Response =
+        client.newCall(request).execute()
 
     private fun errorFor(code: Int, action: String): WebDavException = WebDavException(
         when (code) {
@@ -92,50 +78,37 @@ class WebDavClient(
         var current = base
         for (segment in folderSegments) {
             current = "$current/${encodeSegment(segment)}"
-            val connection = open(current, "MKCOL")
-            try {
-                val code = connection.responseCode
+            execute(request(current).method("MKCOL", null).build()).use { response ->
+                val code = response.code
                 if (code != 201 && code != 405 && code != 301 && code != 200) {
                     throw errorFor(code, "创建远程文件夹")
                 }
-            } finally {
-                connection.disconnect()
             }
         }
     }
 
     fun upload(file: File, remoteName: String) {
-        val connection = open("$folderUrl/${encodeSegment(remoteName)}", "PUT")
-        try {
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/zip")
-            connection.setFixedLengthStreamingMode(file.length())
-            file.inputStream().use { input ->
-                connection.outputStream.use { output -> input.copyTo(output) }
+        val body = file.asRequestBody("application/zip".toMediaType())
+        execute(request("$folderUrl/${encodeSegment(remoteName)}").put(body).build())
+            .use { response ->
+                if (response.code !in 200..299) throw errorFor(response.code, "上传备份")
             }
-            val code = connection.responseCode
-            if (code !in 200..299) throw errorFor(code, "上传备份")
-        } finally {
-            connection.disconnect()
-        }
     }
 
     fun list(): List<WebDavFile> {
-        val connection = open("$folderUrl/", "PROPFIND")
-        try {
-            connection.doOutput = true
-            connection.setRequestProperty("Depth", "1")
-            connection.setRequestProperty("Content-Type", "application/xml; charset=utf-8")
-            val body = """<?xml version="1.0" encoding="utf-8"?>""" +
-                """<propfind xmlns="DAV:"><prop><displayname/><getlastmodified/></prop></propfind>"""
-            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = connection.responseCode
-            if (code == 404) return emptyList()
-            if (code !in 200..299) throw errorFor(code, "列远程备份")
-            val text = connection.inputStream.bufferedReader(Charsets.UTF_8).readText()
-            return parsePropfind(text)
-        } finally {
-            connection.disconnect()
+        val body = ("""<?xml version="1.0" encoding="utf-8"?>""" +
+            """<propfind xmlns="DAV:"><prop><displayname/><getlastmodified/></prop></propfind>""")
+            .toRequestBody("application/xml; charset=utf-8".toMediaType())
+        val request = request("$folderUrl/")
+            .header("Depth", "1")
+            .method("PROPFIND", body)
+            .build()
+        return execute(request).use { response ->
+            when {
+                response.code == 404 -> emptyList()
+                response.code !in 200..299 -> throw errorFor(response.code, "列远程备份")
+                else -> parsePropfind(response.body?.string() ?: "")
+            }
         }
     }
 
@@ -171,26 +144,24 @@ class WebDavClient(
     }
 
     fun download(remoteName: String, target: File) {
-        val connection = open("$folderUrl/${encodeSegment(remoteName)}", "GET")
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299) throw errorFor(code, "下载备份")
-            target.parentFile?.mkdirs()
-            connection.inputStream.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+        execute(request("$folderUrl/${encodeSegment(remoteName)}").get().build())
+            .use { response ->
+                if (response.code !in 200..299) throw errorFor(response.code, "下载备份")
+                val body = response.body
+                    ?: throw WebDavException("下载备份失败：服务器没有返回内容")
+                target.parentFile?.mkdirs()
+                body.byteStream().use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
             }
-        } finally {
-            connection.disconnect()
-        }
     }
 
     fun delete(remoteName: String) {
-        val connection = open("$folderUrl/${encodeSegment(remoteName)}", "DELETE")
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299 && code != 404) throw errorFor(code, "删除旧备份")
-        } finally {
-            connection.disconnect()
-        }
+        execute(request("$folderUrl/${encodeSegment(remoteName)}").delete().build())
+            .use { response ->
+                if (response.code !in 200..299 && response.code != 404) {
+                    throw errorFor(response.code, "删除旧备份")
+                }
+            }
     }
 }
