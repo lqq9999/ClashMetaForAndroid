@@ -64,6 +64,11 @@ class ProxyDesign(
             activeProfileName
         ) {
             config.proxyLine = uiStore.proxyLine
+
+            // ReloadAll alone does not change the column count of
+            // pages already on screen (cached span indices, in-place
+            // card updates); apply the new layout to them directly.
+            (binding.pagesView.adapter as? ProxyPageAdapter)?.applyLayout()
         }
     }
 

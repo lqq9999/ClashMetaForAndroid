@@ -1,6 +1,7 @@
 package com.github.kr328.clash.design.adapter
 
 import android.view.ViewGroup
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.github.kr328.clash.core.model.Proxy
 import com.github.kr328.clash.design.R
@@ -13,6 +14,7 @@ import com.github.kr328.clash.design.ui.Surface
 import com.github.kr328.clash.design.util.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
 
 class ProxyPageAdapter(
     private val surface: Surface,
@@ -22,6 +24,12 @@ class ProxyPageAdapter(
 ) : RecyclerView.Adapter<ProxyPageFactory.Holder>() {
     private val factory = ProxyPageFactory(config)
     private var parent: RecyclerView? = null
+
+    // Page RecyclerViews currently bound by the pager, so a layout
+    // (column count) change can be applied to them immediately.
+    // Weak references plus removal on recycle: ViewPager2 recycles
+    // page holders, and a recycled page must not be kept alive here.
+    private val boundPages = mutableSetOf<WeakReference<RecyclerView>>()
 
     val states = List(adapters.size) { ProxyPageState() }
 
@@ -97,6 +105,32 @@ class ProxyPageAdapter(
             .recyclerView.invalidateChildren()
     }
 
+    // Apply a column-count (proxyLine) change to every page the
+    // pager has already created, so switching layout takes effect
+    // immediately instead of after leaving and re-entering the
+    // proxy page. The span size lookup reads config.proxyLine
+    // dynamically, but GridLayoutManager caches span indices, and
+    // the in-place update fast path in updateAdapter neither
+    // rebinds nor re-measures cards -- so without this the current
+    // page keeps the old column count. Pages not yet created read
+    // the new config when they are. Layout switching is rare, so a
+    // full rebind here does not affect the anti-flash fast path
+    // used while a delay test is running.
+    fun applyLayout() {
+        boundPages.removeAll { it.get() == null }
+
+        // Snapshot first: notifying may recycle pages, which
+        // mutates boundPages from onViewRecycled.
+        boundPages.mapNotNull { it.get() }.forEach { recyclerView ->
+
+            (recyclerView.layoutManager as? GridLayoutManager)
+                ?.spanSizeLookup?.invalidateSpanIndexCache()
+
+            recyclerView.adapter?.notifyDataSetChanged()
+            recyclerView.requestLayout()
+        }
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ProxyPageFactory.Holder {
         val holder = factory.newInstance()
 
@@ -126,7 +160,21 @@ class ProxyPageAdapter(
         holder.recyclerView.apply {
             this.position = position
             this.swapAdapter(adapter, false)
+
+            // A recycled page holder may still hold span indices
+            // cached under the previous column count.
+            (layoutManager as? GridLayoutManager)
+                ?.spanSizeLookup?.invalidateSpanIndexCache()
         }
+
+        boundPages.removeAll { it.get() == null || it.get() == holder.recyclerView }
+        boundPages.add(WeakReference(holder.recyclerView))
+    }
+
+    override fun onViewRecycled(holder: ProxyPageFactory.Holder) {
+        boundPages.removeAll { it.get() == null || it.get() == holder.recyclerView }
+
+        super.onViewRecycled(holder)
     }
 
     override fun getItemCount(): Int {
