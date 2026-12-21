@@ -169,13 +169,25 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         }
                         is ProxyDesign.Request.Reload -> {
                             val keepUrlTesting = it.index in testingIndices
+                            val sort = it.sort ?: uiStore.proxySort
 
                             launch {
                                 val group = reloadLock.withPermit {
                                     withClash {
                                         queryProxyGroup(
                                             names[it.index],
-                                            it.sort ?: uiStore.proxySort
+                                            // Delay sorting is done
+                                            // locally below, after the
+                                            // hide-timeout filter, so
+                                            // nested groups can keep
+                                            // their configured slots.
+                                            // Ask the kernel for the
+                                            // configured order.
+                                            if (sort == ProxySort.Delay) {
+                                                ProxySort.Default
+                                            } else {
+                                                sort
+                                            }
                                         )
                                     }
                                 }
@@ -189,13 +201,24 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // the pinned one. Sub-groups are never
                                 // hidden: their delay means something
                                 // else.
-                                val proxies = if (uiStore.proxyHideTimeout) {
+                                val visible = if (uiStore.proxyHideTimeout) {
                                     group.proxies.filter { proxy ->
                                         proxy.isGroup ||
                                             !(proxy.tested && proxy.delay >= 65535)
                                     }
                                 } else {
                                     group.proxies
+                                }
+
+                                // Sort by delay only real proxies.
+                                // Nested groups (Telegram, TikTok,
+                                // ...) stay exactly where the
+                                // config put them; real proxies are
+                                // sorted among their own slots.
+                                val proxies = if (sort == ProxySort.Delay) {
+                                    sortByDelayKeepingGroups(visible)
+                                } else {
+                                    visible
                                 }
 
                                 design.updateGroup(
@@ -352,5 +375,20 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 }
             }
         }
+    }
+}
+
+/**
+ * Stable-sorts real proxies by delay within the slots they already
+ * occupy, leaving nested groups at their configured positions. A list
+ * of only groups therefore keeps the configured order unchanged, and
+ * equal delays (untested / timed out) keep their relative order.
+ */
+private fun sortByDelayKeepingGroups(proxies: List<Proxy>): List<Proxy> {
+    val sorted = proxies.filter { !it.isGroup }.sortedBy { it.delay }
+    var next = 0
+
+    return proxies.map { proxy ->
+        if (proxy.isGroup) proxy else sorted[next++]
     }
 }
