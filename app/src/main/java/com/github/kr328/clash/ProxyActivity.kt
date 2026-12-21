@@ -203,7 +203,10 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // else.
                                 val visible = if (uiStore.proxyHideTimeout) {
                                     group.proxies.filter { proxy ->
-                                        proxy.isGroup ||
+                                        // Nested groups and built-ins
+                                        // (REJECT always "times out")
+                                        // are never hidden.
+                                        proxy.keepsPosition() ||
                                             !(proxy.tested && proxy.delay >= 65535)
                                     }
                                 } else {
@@ -384,15 +387,16 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
  * of only groups therefore keeps the configured order unchanged, and
  * equal delays (untested / timed out) keep their relative order.
  */
-private fun sortByDelayKeepingGroups(proxies: List<Proxy>): List<Proxy> {
-    // Nested groups and built-in pseudo proxies (DIRECT / REJECT / PASS
-    // etc.) are not real nodes: keep them at their configured positions
-    // and delay-sort only the real proxies among their own slots.
-    fun Proxy.keepsPosition(): Boolean = isGroup || type in setOf(
-        "Direct", "Reject", "RejectDrop", "Compatible",
-        "Pass", "PassRule", "Rematch", "Dns",
-    )
+// Nested groups and built-in pseudo proxies (DIRECT / REJECT / PASS
+// etc.) are not real nodes: they keep their configured positions during
+// delay sorting and are never hidden by the hide-timeout filter
+// (REJECT would always look timed out).
+private fun Proxy.keepsPosition(): Boolean = isGroup || type in setOf(
+    "Direct", "Reject", "RejectDrop", "Compatible",
+    "Pass", "PassRule", "Rematch", "Dns",
+)
 
+private fun sortByDelayKeepingGroups(proxies: List<Proxy>): List<Proxy> {
     val sorted = proxies.filter { !it.keepsPosition() }.sortedBy { it.delay }
     var next = 0
 
