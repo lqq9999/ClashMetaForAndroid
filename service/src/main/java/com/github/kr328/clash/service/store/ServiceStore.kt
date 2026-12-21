@@ -61,6 +61,13 @@ class ServiceStore(context: Context) {
         defaultValue = "mips"
     )
 
+    // Comma-separated profile UUIDs in user-defined list order.
+    // Profiles not listed here (newly created) sort after listed ones.
+    var profileOrder: String by store.string(
+        key = "profile_order",
+        defaultValue = ""
+    )
+
     var dynamicNotification by store.boolean(
         key = "dynamic_notification",
         defaultValue = true

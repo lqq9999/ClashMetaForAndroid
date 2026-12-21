@@ -22,6 +22,19 @@ class ProfileAdapter(
     var profiles: List<Profile> = emptyList()
     val states = ProfilePageState()
 
+    var dragging: Boolean = false
+
+    fun move(from: Int, to: Int) {
+        if (from == to || from !in profiles.indices || to !in profiles.indices)
+            return
+
+        profiles = profiles.toMutableList().apply {
+            add(to, removeAt(from))
+        }
+
+        notifyItemMoved(from, to)
+    }
+
     fun updateElapsed() {
         currentTime.update()
     }

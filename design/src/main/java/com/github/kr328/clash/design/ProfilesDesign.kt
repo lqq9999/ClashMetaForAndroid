@@ -8,6 +8,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.Animation
 import android.view.animation.AnimationUtils
+import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.RecyclerView
 import com.github.kr328.clash.design.adapter.ProfileAdapter
 import com.github.kr328.clash.design.databinding.DesignProfilesBinding
 import com.github.kr328.clash.design.databinding.DialogProfilesMenuBinding
@@ -36,6 +38,7 @@ class ProfilesDesign(context: Context) : Design<ProfilesDesign.Request>(context)
         data class Duplicate(val profile: Profile) : Request()
         data class ShareQrCode(val profile: Profile) : Request()
         data class Delete(val profile: Profile) : Request()
+        data class Reorder(val uuids: String) : Request()
     }
 
     private val binding = DesignProfilesBinding
@@ -53,6 +56,10 @@ class ProfilesDesign(context: Context) : Design<ProfilesDesign.Request>(context)
         get() = binding.root
 
     suspend fun patchProfiles(profiles: List<Profile>) {
+        // Never patch the dataset mid-drag; the next fetch resyncs.
+        if (adapter.dragging)
+            return
+
         adapter.apply {
             patchDataSet(this::profiles, profiles, id = { it.uuid })
         }
@@ -86,7 +93,63 @@ class ProfilesDesign(context: Context) : Design<ProfilesDesign.Request>(context)
         binding.mainList.recyclerList.also {
             it.bindAppBarElevation(binding.activityBarLayout)
             it.applyLinearAdapter(context, adapter)
+            attachDragToReorder(it)
         }
+    }
+
+    // Long-press a profile card and drag vertically to reorder.
+    // Long press was previously unused here (menu is the ⋮ button,
+    // tap activates), so this does not conflict with existing actions.
+    private fun attachDragToReorder(list: RecyclerView) {
+        val callback = object : ItemTouchHelper.SimpleCallback(
+            ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0
+        ) {
+            override fun onMove(
+                recyclerView: RecyclerView,
+                viewHolder: RecyclerView.ViewHolder,
+                target: RecyclerView.ViewHolder
+            ): Boolean {
+                val from = viewHolder.bindingAdapterPosition
+                val to = target.bindingAdapterPosition
+
+                if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION)
+                    return false
+
+                adapter.move(from, to)
+
+                return true
+            }
+
+            override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {
+                // Swipe-to-dismiss is not enabled.
+            }
+
+            override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+                super.onSelectedChanged(viewHolder, actionState)
+
+                if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
+                    adapter.dragging = true
+                    viewHolder.itemView.alpha = 0.85f
+                    viewHolder.itemView.translationZ =
+                        12f * context.resources.displayMetrics.density
+                }
+            }
+
+            override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+                super.clearView(recyclerView, viewHolder)
+
+                viewHolder.itemView.alpha = 1f
+                viewHolder.itemView.translationZ = 0f
+                adapter.dragging = false
+
+                // Persist the new order (comma-separated UUIDs).
+                requests.trySend(
+                    Request.Reorder(adapter.profiles.joinToString(",") { it.uuid.toString() })
+                )
+            }
+        }
+
+        ItemTouchHelper(callback).attachToRecyclerView(list)
     }
 
     private fun showMenu(profile: Profile) {

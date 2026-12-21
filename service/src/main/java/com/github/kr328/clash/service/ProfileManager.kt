@@ -158,7 +158,27 @@ class ProfileManager(private val context: Context) : IProfileManager,
             (ImportedDao().queryAllUUIDs() + PendingDao().queryAllUUIDs()).distinct()
         }
 
-        return uuids.mapNotNull { resolveProfile(it) }
+        // User-defined drag order first; unlisted (new) profiles keep
+        // their createdAt order after listed ones. Stale UUIDs of deleted
+        // profiles in the stored order are simply never matched.
+        val order = store.profileOrder
+            .split(',')
+            .mapNotNull { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
+            .withIndex()
+            .associate { it.value to it.index }
+
+        val sorted = if (order.isEmpty()) uuids
+            else uuids.sortedBy { order[it] ?: Int.MAX_VALUE }
+
+        return sorted.mapNotNull { resolveProfile(it) }
+    }
+
+    override suspend fun reorder(uuids: String) {
+        store.profileOrder = uuids
+            .split(',')
+            .mapNotNull { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
+            .distinct()
+            .joinToString(",")
     }
 
     override suspend fun queryActive(): Profile? {

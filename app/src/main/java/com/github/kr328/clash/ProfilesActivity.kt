@@ -77,6 +77,8 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                         }
                         is ProfilesDesign.Request.ShareQrCode ->
                             design.showProfileQrCode(it.profile)
+                        is ProfilesDesign.Request.Reorder ->
+                            withProfile { reorder(it.uuids) }
                     }
                 }
                 if (activityStarted) {
