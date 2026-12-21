@@ -87,21 +87,29 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     if (!activityStarted || index in testingIndices)
                         return@launch
 
-                    val real = group.proxies.filter { !it.keepsPosition() }
+                    // Freshness targets: real proxies plus sub-group
+                    // cards, whose lastTestAt is their current leaf
+                    // node's (shared history). A nested group can
+                    // therefore trigger a test when its leaf nodes are
+                    // stale, but not again within the window. Built-ins
+                    // (DIRECT / REJECT / ...) never count.
+                    val targets = group.proxies.filter {
+                        it.isGroup || !it.keepsPosition()
+                    }
 
-                    if (real.isEmpty())
+                    if (targets.isEmpty())
                         return@launch
 
                     val now = System.currentTimeMillis()
 
                     // A timestamp in the future (clock changed)
                     // counts as stale rather than fresh forever.
-                    val fresh = real.count {
+                    val fresh = targets.count {
                         it.lastTestAt in 1..now &&
                             now - it.lastTestAt < 5 * 60_000L
                     }
 
-                    if (fresh * 10 >= real.size * 7)
+                    if (fresh * 10 >= targets.size * 7)
                         return@launch
 
                     design.requestUrlTestingAt(index, manual = true)

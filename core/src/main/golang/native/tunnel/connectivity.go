@@ -104,6 +104,17 @@ func HealthCheck(name string, testURL string, timeoutMs int) {
 	seen := make(map[string]struct{})
 
 	for _, proxy := range g.Proxies() {
+		// Expand sub-groups to the leaf proxy they currently route
+		// through, so testing a nested group refreshes the shared
+		// leaf history (and its freshness) instead of recording a
+		// separate history on the group itself.
+		proxy = leafProxy(proxy)
+
+		// REJECT always "times out" and shows no delay; skip it.
+		if proxy.Type() == C.Reject || proxy.Type() == C.RejectDrop {
+			continue
+		}
+
 		if _, dup := seen[proxy.Name()]; dup {
 			continue
 		}
