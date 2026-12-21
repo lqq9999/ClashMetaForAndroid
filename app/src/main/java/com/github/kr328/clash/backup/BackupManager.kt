@@ -29,7 +29,7 @@ import java.util.zip.ZipOutputStream
  *   manifest.json
  *   files/imported/...   files/pending/...
  *   databases/profiles{,-wal,-shm}
- *   shared_prefs/*.xml   (webdav_password stripped from ui.xml)
+ *   shared_prefs/<name>.xml   (webdav_password stripped from ui.xml)
  *
  * Restore replaces those in place (with a pre-restore copy for
  * rollback), writes the current WebDAV config back into ui.xml on
