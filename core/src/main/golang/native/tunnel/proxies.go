@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -34,6 +35,7 @@ type Proxy struct {
 type ProxyGroup struct {
 	Type    string   `json:"type"`
 	Now     string   `json:"now"`
+	Fixed   string   `json:"fixed"`
 	Proxies []*Proxy `json:"proxies"`
 }
 
@@ -71,7 +73,8 @@ func QueryProxyGroupNames(excludeNotSelectable bool) []string {
 
 	for _, p := range proxies {
 		if g, ok := p.Adapter().(outboundgroup.ProxyGroup); ok {
-			if !excludeNotSelectable || p.Type() == C.Selector {
+			if !excludeNotSelectable || p.Type() == C.Selector ||
+				p.Type() == C.URLTest || p.Type() == C.Fallback {
 				if g.Hidden() {
 					continue
 				}
@@ -128,8 +131,29 @@ func QueryProxyGroup(name string, sortMode SortMode, uiSubtitlePattern *regexp2.
 	return &ProxyGroup{
 		Type:    g.Type().String(),
 		Now:     g.Now(),
+		Fixed:   fixedOf(g),
 		Proxies: proxies,
 	}
+}
+
+// fixedOf returns the pinned proxy of a url-test/fallback group, parsed
+// from the group's MarshalJSON ("fixed" field). Selector and other group
+// types have no such field and yield "".
+func fixedOf(g outboundgroup.ProxyGroup) string {
+	raw, err := g.MarshalJSON()
+	if err != nil {
+		return ""
+	}
+
+	var parsed struct {
+		Fixed string `json:"fixed"`
+	}
+
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return ""
+	}
+
+	return parsed.Fixed
 }
 
 func PatchSelector(selector, name string) bool {
@@ -155,7 +179,10 @@ func PatchSelector(selector, name string) bool {
 		return false
 	}
 
-	if err := s.Set(name); err != nil {
+	if name == "" {
+		// Unpin a url-test/fallback group back to automatic selection.
+		s.ForceSet("")
+	} else if err := s.Set(name); err != nil {
 		log.Warnln("Patch selector `%s`: %s", selector, err.Error())
 	}
 

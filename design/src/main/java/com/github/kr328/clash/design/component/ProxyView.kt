@@ -148,10 +148,21 @@ class ProxyView(
 
         val delayWidth = state.rect.width()
 
+        // Pin marker for a proxy pinned in a url-test/fallback group,
+        // drawn in the top-right corner above the delay text.
+        val pinText = "📌"
+
+        paint.textSize = state.config.textSize * 0.85f
+
+        val pinWidth = if (state.pinned) paint.measureText(pinText) else 0f
+
+        paint.textSize = state.config.textSize
+
         val mainTextWidth = (width -
                 state.config.layoutPadding * 2 -
                 state.config.contentPadding * 2 -
                 delayWidth -
+                pinWidth -
                 state.config.textMargin * 2
                 )
             .coerceAtLeast(0f)
@@ -207,6 +218,17 @@ class ProxyView(
                     (height - state.config.layoutPadding * 2) / 3f * 2 - textOffset
 
             drawText(state.subtitle, 0, subtitleCount, x, y, paint)
+        }
+
+        // draw pin marker in the top-right corner
+        if (state.pinned) {
+            paint.textSize = state.config.textSize * 0.85f
+
+            val x = width - state.config.layoutPadding -
+                    state.config.contentPadding - pinWidth
+            val y = state.config.layoutPadding + paint.textSize
+
+            canvas.drawText(pinText, x, y, paint)
         }
     }
 }

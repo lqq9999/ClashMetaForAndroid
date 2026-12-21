@@ -19,6 +19,10 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         val mode = withClash { queryOverride(Clash.OverrideSlot.Session).mode }
         val names = withClash { queryProxyGroupNames(uiStore.proxyExcludeNotSelectable) }
         val states = List(names.size) { ProxyState("?") }
+        // Group type per page, refreshed on every Reload. url-test and
+        // fallback groups are selectable too: tapping a proxy pins it,
+        // tapping the pinned proxy again unpins it.
+        val groupTypes = MutableList(names.size) { "" }
         val unorderedStates = names.indices.map { names[it] to states[it] }.toMap()
         val reloadLock = Semaphore(10)
         // Groups with a delay test currently running. Reloads for these
@@ -111,12 +115,15 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 val state = states[it.index]
 
                                 state.now = group.now
+                                groupTypes[it.index] = group.type
 
                                 // Optionally hide tested-and-timed-out
-                                // proxies, but never the one in use.
+                                // proxies, but never the one in use or
+                                // the pinned one.
                                 val proxies = if (uiStore.proxyHideTimeout) {
                                     group.proxies.filter { proxy ->
                                         proxy.name == group.now ||
+                                            proxy.name == group.fixed ||
                                             !(proxy.tested && proxy.delay >= 65535)
                                     }
                                 } else {
@@ -126,21 +133,56 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 design.updateGroup(
                                     it.index,
                                     proxies,
-                                    group.type == "Selector",
+                                    group.type == "Selector" ||
+                                        group.type == "URLTest" ||
+                                        group.type == "Fallback",
                                     state,
                                     unorderedStates,
+                                    group.fixed,
                                     keepUrlTesting
                                 )
                             }
                         }
                         is ProxyDesign.Request.Select -> {
-                            withClash {
-                                patchSelector(names[it.index], it.name)
+                            val state = states[it.index]
+                            val type = groupTypes[it.index]
 
-                                states[it.index].now = it.name
+                            if (type == "URLTest" || type == "Fallback") {
+                                if (state.fixed == it.name) {
+                                    // Tap the pinned proxy again to
+                                    // unpin and return to automatic
+                                    // fastest selection.
+                                    withClash {
+                                        patchSelector(names[it.index], "")
+                                    }
+
+                                    state.fixed = ""
+                                } else {
+                                    withClash {
+                                        patchSelector(names[it.index], it.name)
+                                    }
+
+                                    state.fixed = it.name
+                                    state.now = it.name
+                                }
+
+                                design.requestRedrawVisible()
+
+                                // Reload so now/fixed reflect the
+                                // kernel (a pinned but dead proxy is
+                                // not the one actually in use).
+                                design.requests.trySend(
+                                    ProxyDesign.Request.Reload(it.index)
+                                )
+                            } else {
+                                withClash {
+                                    patchSelector(names[it.index], it.name)
+
+                                    state.now = it.name
+                                }
+
+                                design.requestRedrawVisible()
                             }
-
-                            design.requestRedrawVisible()
                         }
                         is ProxyDesign.Request.UrlTest -> {
                             launch {

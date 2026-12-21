@@ -24,6 +24,8 @@ class ProxyViewState(
     var title: String = ""
     var subtitle: String = ""
     var delayText: String = ""
+    // Pinned in a url-test/fallback group (shown with a pin marker).
+    var pinned: Boolean = false
     var delayColor: Int = config.unselectedControl
     var background: Int = config.unselectedBackground
     var controls: Int = config.unselectedControl
@@ -33,6 +35,7 @@ class ProxyViewState(
     private var wasTesting: Boolean = false
     private var selected: Boolean = false
     private var parentNow: String = ""
+    private var parentFixed: String = ""
     private var linkNow: String? = null
 
     private var lastFrameTime = System.currentTimeMillis()
@@ -105,6 +108,17 @@ class ProxyViewState(
         if (parentNow !== parent.now) {
             parentNow = parent.now
             selected = proxy.name == parent.now
+        }
+
+        if (parentFixed !== parent.fixed) {
+            parentFixed = parent.fixed
+
+            val newPinned = parent.fixed.isNotEmpty() && proxy.name == parent.fixed
+
+            if (pinned != newPinned) {
+                pinned = newPinned
+                invalidate = true
+            }
         }
 
         controls = if (selected) config.selectedControl else config.unselectedControl

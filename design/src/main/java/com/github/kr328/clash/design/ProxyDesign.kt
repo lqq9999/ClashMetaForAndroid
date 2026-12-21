@@ -75,8 +75,11 @@ class ProxyDesign(
         selectable: Boolean,
         parent: ProxyState,
         links: Map<String, ProxyState>,
+        fixed: String,
         keepUrlTesting: Boolean = false
     ) {
+        parent.fixed = fixed
+
         adapter.updateAdapter(position, proxies, selectable, parent, links, testingProxies)
 
         // Progressive reloads during a delay test must not clear the
