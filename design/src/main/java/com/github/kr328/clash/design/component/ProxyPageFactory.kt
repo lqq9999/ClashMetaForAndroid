@@ -47,6 +47,13 @@ class ProxyPageFactory(private val config: ProxyViewConfig) {
 
             setRecycledViewPool(childrenPool)
 
+            // No item animations: during a delay test the list is
+            // refreshed every 500ms, and the default animator
+            // cross-fades every changed card (and animates the
+            // remove/insert when timed-out proxies are hidden),
+            // which makes the whole screen flash while testing.
+            itemAnimator = null
+
             clipToPadding = false
         }
 

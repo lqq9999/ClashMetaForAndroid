@@ -33,6 +33,38 @@ class ProxyPageAdapter(
         links: Map<String, ProxyState>,
         testingProxies: Set<String> = emptySet()
     ) {
+        // Fast path: same proxies in the same order (the common case
+        // for the 500ms progressive refreshes during a delay test,
+        // where only delay values change). Update the existing view
+        // states in place and just redraw the visible cards.
+        // Notifying a whole-range change here rebinds every card and,
+        // with the default item animator, cross-fades the whole list
+        // twice a second -- the flashing seen while testing.
+        val updatedInPlace = withContext(Dispatchers.Main) {
+            val adapter = adapters[position]
+            val old = adapter.states
+
+            if (old.size == proxies.size &&
+                old.indices.all { old[it].proxy.name == proxies[it].name }
+            ) {
+                adapter.selectable = selectable
+
+                old.forEachIndexed { index, state ->
+                    state.proxy = proxies[index]
+                    state.testing = proxies[index].name in testingProxies
+                }
+
+                requestRedrawVisible()
+
+                true
+            } else {
+                false
+            }
+        }
+
+        if (updatedInPlace)
+            return
+
         val states = withContext(Dispatchers.Default) {
             proxies.map {
                 val link = if (it.isGroup) links[it.name] else null

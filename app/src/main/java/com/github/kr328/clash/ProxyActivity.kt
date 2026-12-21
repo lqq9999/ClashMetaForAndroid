@@ -7,6 +7,7 @@ import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.model.ProxyState
 import com.github.kr328.clash.util.withClash
+import com.github.kr328.clash.util.withProfile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -18,6 +19,13 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
     override suspend fun main() {
         val mode = withClash { queryOverride(Clash.OverrideSlot.Session).mode }
         val names = withClash { queryProxyGroupNames(uiStore.proxyExcludeNotSelectable) }
+
+        // Active profile: the continuous auto test interval is set
+        // per profile (profiles with residential nodes can test less
+        // often). Refreshed on ProfileLoaded below.
+        val activeProfile = withProfile { queryActive() }
+        var activeProfileUuid = activeProfile?.uuid?.toString()
+        val activeProfileName = activeProfile?.name
         val states = List(names.size) { ProxyState("?") }
         // Group type per page, refreshed on every Reload. url-test and
         // fallback groups are selectable too: tapping a proxy pins it,
@@ -37,7 +45,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             this,
             mode,
             names,
-            uiStore
+            uiStore,
+            activeProfileUuid,
+            activeProfileName
         )
 
         // Auto-test a group when it becomes the displayed page (on
@@ -87,11 +97,22 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         // (requestUrlTesting is a no-op while testing).
         launch {
             var lastAutoTestAt = System.currentTimeMillis()
+            var lastProfileUuid = activeProfileUuid
 
             while (isActive) {
                 delay(1000)
 
-                val intervalSec = uiStore.proxyAutoTestIntervalSec
+                // Switching profile restarts the countdown, so the
+                // new profile's interval is measured from the switch.
+                if (activeProfileUuid != lastProfileUuid) {
+                    lastProfileUuid = activeProfileUuid
+                    lastAutoTestAt = System.currentTimeMillis()
+                }
+
+                // Per-profile interval, re-read every tick so a
+                // settings change or profile switch applies at once.
+                val intervalSec =
+                    uiStore.proxyAutoTestIntervalSecFor(activeProfileUuid)
 
                 if (intervalSec <= 0 || names.isEmpty()) {
                     lastAutoTestAt = System.currentTimeMillis()
@@ -115,6 +136,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 events.onReceive {
                     when (it) {
                         Event.ProfileLoaded -> {
+                            activeProfileUuid =
+                                withProfile { queryActive() }?.uuid?.toString()
+
                             val newNames = withClash {
                                 queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
                             }

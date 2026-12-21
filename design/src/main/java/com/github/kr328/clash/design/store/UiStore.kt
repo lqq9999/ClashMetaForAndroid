@@ -76,10 +76,51 @@ class UiStore(context: Context) {
 
     // 0 = off, otherwise seconds between automatic delay tests of the
     // currently displayed group while the proxy page is in foreground.
+    // This is the global default; a profile can override it below
+    // (e.g. a profile with residential nodes tests less often).
     var proxyAutoTestIntervalSec: Int by store.int(
         key = "proxy_auto_test_interval_sec",
         defaultValue = 0
     )
+
+    // Per-profile auto test interval overrides, stored as
+    // "uuid=seconds,uuid=seconds". A profile without an entry uses
+    // the global default above; an explicit 0 means off for that
+    // profile even if the global default is on.
+    private var proxyAutoTestIntervalByProfile: String by store.string(
+        key = "proxy_auto_test_interval_by_profile",
+        defaultValue = ""
+    )
+
+    fun proxyAutoTestIntervalSecFor(profileUuid: String?): Int {
+        if (!profileUuid.isNullOrEmpty()) {
+            for (entry in proxyAutoTestIntervalByProfile.split(',')) {
+                val parts = entry.split('=', limit = 2)
+
+                if (parts.size == 2 && parts[0] == profileUuid)
+                    return parts[1].toIntOrNull() ?: proxyAutoTestIntervalSec
+            }
+        }
+
+        return proxyAutoTestIntervalSec
+    }
+
+    fun setProxyAutoTestIntervalSecFor(profileUuid: String?, intervalSec: Int) {
+        if (profileUuid.isNullOrEmpty()) {
+            proxyAutoTestIntervalSec = intervalSec
+
+            return
+        }
+
+        val entries = proxyAutoTestIntervalByProfile
+            .split(',')
+            .filter { it.isNotEmpty() && !it.startsWith("$profileUuid=") }
+            .toMutableList()
+
+        entries.add("$profileUuid=$intervalSec")
+
+        proxyAutoTestIntervalByProfile = entries.joinToString(",")
+    }
 
     // Hide proxies that were tested and timed out, including the
     // currently used / pinned one (sub-groups are never hidden).

@@ -378,10 +378,13 @@
     <string name="delay_test_url_hint">Empty: use the URL from the profile</string>
     <string name="delay_test_timeout_sec">Timeout (seconds, 1-30)</string>
     <string name="delay_auto_test_interval">Auto test interval</string>
+    <string name="delay_auto_test_interval_for_profile">Auto test interval (profile: %1$s)</string>
     <string name="auto_test_off">Off</string>
     <string name="auto_test_30s">Every 30 seconds</string>
     <string name="auto_test_1m">Every 1 minute</string>
     <string name="auto_test_5m">Every 5 minutes</string>
+    <string name="auto_test_10m">Every 10 minutes</string>
+    <string name="auto_test_30m">Every 30 minutes</string>
     <string name="delay_timeout">Timeout</string>
     <string name="hide_timeout">Hide Timed Out</string>
     <string name="auto_sort_by_delay">Sort by Delay After Test</string>

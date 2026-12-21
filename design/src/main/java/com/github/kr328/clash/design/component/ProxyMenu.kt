@@ -8,6 +8,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.widget.PopupMenu
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -24,6 +25,10 @@ class ProxyMenu(
     mode: TunnelState.Mode?,
     private val uiStore: UiStore,
     private val requests: Channel<ProxyDesign.Request>,
+    // Active profile: the auto test interval in the settings dialog
+    // applies to this profile only, not globally.
+    private val activeProfileUuid: String? = null,
+    private val activeProfileName: String? = null,
     private val updateConfig: () -> Unit,
 ) : PopupMenu.OnMenuItemClickListener {
     private val menu = PopupMenu(context, menuView)
@@ -136,13 +141,17 @@ class ProxyMenu(
             setSelection(text.length)
         }
 
-        val intervals = listOf(0, 30, 60, 300)
+        val intervals = listOf(0, 30, 60, 300, 600, 1800)
         val intervalLabels = listOf(
             R.string.auto_test_off,
             R.string.auto_test_30s,
             R.string.auto_test_1m,
-            R.string.auto_test_5m
+            R.string.auto_test_5m,
+            R.string.auto_test_10m,
+            R.string.auto_test_30m
         )
+        val currentInterval =
+            uiStore.proxyAutoTestIntervalSecFor(activeProfileUuid)
         val intervalGroup = RadioGroup(context).apply {
             orientation = RadioGroup.VERTICAL
 
@@ -151,9 +160,23 @@ class ProxyMenu(
                     id = View.generateViewId()
                     tag = interval
                     setText(intervalLabels[index])
-                    isChecked = uiStore.proxyAutoTestIntervalSec == interval
+                    isChecked = currentInterval == interval
                 })
             }
+        }
+
+        // The interval applies to the active profile only; say which
+        // one so it is clear what is being configured.
+        val intervalLabel = TextView(context).apply {
+            text = if (activeProfileName.isNullOrEmpty()) {
+                context.getString(R.string.delay_auto_test_interval)
+            } else {
+                context.getString(
+                    R.string.delay_auto_test_interval_for_profile,
+                    activeProfileName.orEmpty()
+                )
+            }
+            setPadding(0, spacing, 0, 0)
         }
 
         val content = LinearLayout(context).apply {
@@ -164,13 +187,13 @@ class ProxyMenu(
             addView(urlInput)
             addView(label(R.string.delay_test_timeout_sec))
             addView(timeoutInput)
-            addView(label(R.string.delay_auto_test_interval))
+            addView(intervalLabel)
             addView(intervalGroup)
         }
 
         MaterialAlertDialogBuilder(context)
             .setTitle(R.string.delay_test_settings)
-            .setView(content)
+            .setView(ScrollView(context).apply { addView(content) })
             .setPositiveButton(R.string.save) { _, _ ->
                 uiStore.proxyTestUrl = urlInput.text.toString().trim()
                 uiStore.proxyTestTimeoutSec =
@@ -179,7 +202,10 @@ class ProxyMenu(
                 val checked = intervalGroup.findViewById<RadioButton>(
                     intervalGroup.checkedRadioButtonId
                 )
-                uiStore.proxyAutoTestIntervalSec = checked?.tag as? Int ?: 0
+                uiStore.setProxyAutoTestIntervalSecFor(
+                    activeProfileUuid,
+                    checked?.tag as? Int ?: 0
+                )
 
                 requests.trySend(ProxyDesign.Request.ReloadAll)
             }

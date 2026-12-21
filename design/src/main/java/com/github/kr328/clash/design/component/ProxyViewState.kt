@@ -12,7 +12,10 @@ import kotlin.math.max
 
 class ProxyViewState(
     val config: ProxyViewConfig,
-    val proxy: Proxy,
+    // Var so a refresh with the same proxies in the same order can
+    // update the existing states in place (see ProxyPageAdapter)
+    // instead of rebinding every card.
+    var proxy: Proxy,
     private val parent: ProxyState,
     private val link: ProxyState?,
     var testing: Boolean = false

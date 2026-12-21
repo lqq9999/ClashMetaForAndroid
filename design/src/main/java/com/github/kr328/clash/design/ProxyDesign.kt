@@ -28,6 +28,10 @@ class ProxyDesign(
     overrideMode: TunnelState.Mode?,
     groupNames: List<String>,
     uiStore: UiStore,
+    // Currently active profile, so the delay test settings can show
+    // and edit the auto test interval for this profile specifically.
+    private val activeProfileUuid: String? = null,
+    private val activeProfileName: String? = null,
 ) : Design<ProxyDesign.Request>(context) {
     sealed class Request {
         object ReloadAll : Request()
@@ -50,7 +54,15 @@ class ProxyDesign(
     private var config = ProxyViewConfig(context, uiStore.proxyLine)
 
     private val menu: ProxyMenu by lazy {
-        ProxyMenu(context, binding.menuView, overrideMode, uiStore, requests) {
+        ProxyMenu(
+            context,
+            binding.menuView,
+            overrideMode,
+            uiStore,
+            requests,
+            activeProfileUuid,
+            activeProfileName
+        ) {
             config.proxyLine = uiStore.proxyLine
         }
     }
