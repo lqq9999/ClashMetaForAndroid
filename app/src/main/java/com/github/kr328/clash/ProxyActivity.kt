@@ -47,33 +47,68 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         )
 
         // Auto-test a group when it becomes the displayed page (on
-        // entering the proxy page or switching to it), unless that
-        // group was already whole-group tested within the last
-        // 5 minutes. The last-test time is persisted per profile +
-        // group (recorded when any group test finishes: manual,
-        // enter/switch auto, or timed continuous), so leaving and
-        // re-entering the page does not re-test fresh delays. A
-        // manual tap on the lightning button always tests. Treated
-        // as a manual test, so the sort-by-delay-after-test setting
-        // applies; the timed continuous rounds below stay
-        // manual = false and never re-sort.
+        // entering the proxy page or switching to it), unless its
+        // nodes already have fresh delays. Freshness is judged per
+        // node, not per group: delay history is stored per proxy in
+        // the kernel and shared across groups, so nodes tested via
+        // one group are fresh in every nested group containing them
+        // (Telegram, TikTok, ... all wrap the same nodes) and must
+        // not be re-tested group by group. A pure nested group (no
+        // real nodes of its own, only sub-groups / built-ins) never
+        // auto-tests: its cards show the shared delay of each
+        // sub-group's current node. Otherwise the test is skipped
+        // when at least 70% of the real nodes were tested within
+        // the last 5 minutes. A manual tap on the lightning button
+        // always tests. Treated as a manual test, so the
+        // sort-by-delay-after-test setting applies; the timed
+        // continuous rounds below stay manual = false and never
+        // re-sort.
+        val checkingIndices = mutableSetOf<Int>()
+
         fun maybeAutoTestOnEnter(index: Int) {
             if (!uiStore.proxyAutoTestOnEnter || !activityStarted)
                 return
 
-            if (index !in names.indices || index in testingIndices)
+            if (index !in names.indices || index in testingIndices ||
+                index in checkingIndices
+            )
                 return
 
-            val now = System.currentTimeMillis()
-            val lastTestAt =
-                uiStore.proxyGroupLastTestAt(activeProfileUuid, names[index])
+            checkingIndices.add(index)
 
-            // A timestamp in the future (clock changed) counts as
-            // stale rather than blocking auto tests indefinitely.
-            if (lastTestAt in 1..now && now - lastTestAt < 5 * 60_000L)
-                return
+            launch {
+                try {
+                    val group = withClash {
+                        queryProxyGroup(names[index], ProxySort.Default)
+                    }
 
-            design.requestUrlTestingAt(index, manual = true)
+                    // The page may have been left, or a test started
+                    // by hand, while the query was in flight.
+                    if (!activityStarted || index in testingIndices)
+                        return@launch
+
+                    val real = group.proxies.filter { !it.keepsPosition() }
+
+                    if (real.isEmpty())
+                        return@launch
+
+                    val now = System.currentTimeMillis()
+
+                    // A timestamp in the future (clock changed)
+                    // counts as stale rather than fresh forever.
+                    val fresh = real.count {
+                        it.lastTestAt in 1..now &&
+                            now - it.lastTestAt < 5 * 60_000L
+                    }
+
+                    if (fresh * 10 >= real.size * 7)
+                        return@launch
+
+                    design.requestUrlTestingAt(index, manual = true)
+                } finally {
+                    checkingIndices.remove(index)
+                }
+            }
         }
 
         setContentDesign(design)
@@ -337,19 +372,12 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
                                     testingIndices.remove(it.index)
 
-                                    // Record completion time (not
-                                    // start): the delays are fresh
-                                    // from now, however long the test
-                                    // took. Covers manual, enter/switch
-                                    // auto and timed continuous tests,
-                                    // which all arrive here; the
-                                    // enter/switch auto test checks it
-                                    // to avoid re-testing fresh delays.
-                                    uiStore.setProxyGroupLastTestAt(
-                                        activeProfileUuid,
-                                        names[it.index],
-                                        System.currentTimeMillis()
-                                    )
+                                    // No freshness bookkeeping needed
+                                    // here: the kernel stamps every
+                                    // node's delay history as it is
+                                    // tested, and the enter/switch
+                                    // auto test reads those times
+                                    // (shared across groups).
 
                                     // Only a manual test re-sorts (and
                                     // persists the sort mode); automatic

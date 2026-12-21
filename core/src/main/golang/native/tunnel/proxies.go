@@ -30,6 +30,12 @@ type Proxy struct {
 	Delay    int    `json:"delay"`
 	Tested   bool   `json:"tested"`
 	IsGroup  bool   `json:"isGroup"`
+	// LastTestAt is the Unix-milli time of the delay history entry
+	// the displayed delay came from, 0 when never tested. Delay
+	// history is stored per proxy in the kernel, so the same node
+	// shares one result across every group it appears in; the UI
+	// uses this to avoid re-testing nodes that are still fresh.
+	LastTestAt int64 `json:"lastTestAt"`
 }
 
 type ProxyGroup struct {
@@ -211,17 +217,18 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 				}
 			}
 		}
-		delay, tested := delayOf(p)
+		delay, tested, lastTestAt := delayOf(leafProxy(p))
 		_, isGroup := p.Adapter().(outboundgroup.ProxyGroup)
 
 		result = append(result, &Proxy{
-			Name:     name,
-			Title:    strings.TrimSpace(title),
-			Subtitle: strings.TrimSpace(subtitle),
-			Type:     p.Type().String(),
-			Delay:    delay,
-			Tested:   tested,
-			IsGroup:  isGroup,
+			Name:       name,
+			Title:      strings.TrimSpace(title),
+			Subtitle:   strings.TrimSpace(subtitle),
+			Type:       p.Type().String(),
+			Delay:      delay,
+			Tested:     tested,
+			IsGroup:    isGroup,
+			LastTestAt: lastTestAt,
 		})
 	}
 	return result
@@ -247,17 +254,18 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 				}
 			}
 
-			delay, tested := delayOf(px)
+			delay, tested, lastTestAt := delayOf(leafProxy(px))
 			_, isGroup := px.Adapter().(outboundgroup.ProxyGroup)
 
 			result = append(result, &Proxy{
-				Name:     name,
-				Title:    strings.TrimSpace(title),
-				Subtitle: strings.TrimSpace(subtitle),
-				Type:     px.Type().String(),
-				Delay:    delay,
-				Tested:   tested,
-				IsGroup:  isGroup,
+				Name:       name,
+				Title:      strings.TrimSpace(title),
+				Subtitle:   strings.TrimSpace(subtitle),
+				Type:       px.Type().String(),
+				Delay:      delay,
+				Tested:     tested,
+				IsGroup:    isGroup,
+				LastTestAt: lastTestAt,
 			})
 		}
 	}
@@ -265,32 +273,88 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 	return result
 }
 
+// leafProxy resolves a (possibly nested) group to the proxy it
+// currently routes through, following Now() down to a real proxy.
+// A sub-group card therefore shows the shared delay history of its
+// current node instead of a history of its own: testing the node in
+// any one group updates every group that contains it, and nested
+// groups never need a test of their own just to display a delay.
+// Groups without a current proxy (load-balance) and cycles resolve
+// to the group itself.
+func leafProxy(p C.Proxy) C.Proxy {
+	seen := make(map[string]struct{})
+
+	for depth := 0; depth < 16; depth++ {
+		g, ok := p.Adapter().(outboundgroup.ProxyGroup)
+		if !ok {
+			return p
+		}
+
+		now := g.Now()
+		if now == "" {
+			return p
+		}
+
+		if _, dup := seen[p.Name()]; dup {
+			return p
+		}
+		seen[p.Name()] = struct{}{}
+
+		var next C.Proxy
+		for _, member := range g.Proxies() {
+			if member.Name() == now {
+				next = member
+				break
+			}
+		}
+		if next == nil {
+			return p
+		}
+
+		p = next
+	}
+
+	return p
+}
+
 // delayOf returns the last delay recorded for the preferred test URL,
 // falling back to the default test URL. tested reports whether any history
 // exists for the URL the delay came from, so the UI can tell a timeout
 // (tested, delay 65535) apart from a proxy that was never tested.
-func delayOf(p C.Proxy) (int, bool) {
+// lastTestAt is the time (Unix milli) of that same history entry, so
+// the UI can tell how fresh the displayed delay is.
+func delayOf(p C.Proxy) (int, bool, int64) {
 	url := PreferredTestURL()
 
-	if hasDelayHistory(p, url) {
-		return int(p.LastDelayForTestUrl(url)), true
+	if history, ok := lastDelayHistory(p, url); ok {
+		return int(p.LastDelayForTestUrl(url)), true, history.Time.UnixMilli()
 	}
 
-	if url != defaultTestURL && hasDelayHistory(p, defaultTestURL) {
-		return int(p.LastDelayForTestUrl(defaultTestURL)), true
+	if url != defaultTestURL {
+		if history, ok := lastDelayHistory(p, defaultTestURL); ok {
+			return int(p.LastDelayForTestUrl(defaultTestURL)), true, history.Time.UnixMilli()
+		}
 	}
 
-	return int(p.LastDelayForTestUrl(url)), false
+	return int(p.LastDelayForTestUrl(url)), false, 0
 }
 
-func hasDelayHistory(p C.Proxy, url string) bool {
+func lastDelayHistory(p C.Proxy, url string) (C.DelayHistory, bool) {
 	if h, ok := p.(interface {
 		DelayHistoryForTestUrl(string) []C.DelayHistory
 	}); ok {
-		return len(h.DelayHistoryForTestUrl(url)) > 0
+		histories := h.DelayHistoryForTestUrl(url)
+		if len(histories) > 0 {
+			return histories[len(histories)-1], true
+		}
+
+		return C.DelayHistory{}, false
 	}
 
 	state, ok := p.ExtraDelayHistories()[url]
+	if ok && len(state.History) > 0 {
+		return state.History[len(state.History)-1], true
+	}
 
-	return ok && len(state.History) > 0
+	return C.DelayHistory{}, false
 }

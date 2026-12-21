@@ -8,7 +8,6 @@ import com.github.kr328.clash.common.store.asStoreProvider
 import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.design.model.AppInfoSort
 import com.github.kr328.clash.design.model.DarkMode
-import java.net.URLEncoder
 
 class UiStore(context: Context) {
     private val store = Store(
@@ -142,52 +141,6 @@ class UiStore(context: Context) {
         key = "proxy_auto_sort_by_delay",
         defaultValue = true
     )
-
-    // Last whole-group delay test completion time per profile + group,
-    // stored as "uuid|urlEncodedGroup=millis,..." (group names can
-    // contain commas/equals, hence the encoding). Persisted so that
-    // leaving and re-entering the proxy page does not immediately
-    // re-test a group whose delays are still fresh. A null/empty
-    // profile UUID (no active profile) is stored under an empty
-    // prefix and simply never matches a real profile later.
-    private var proxyGroupLastTestAtByProfile: String by store.string(
-        key = "proxy_group_last_test_at_by_profile",
-        defaultValue = ""
-    )
-
-    private fun proxyGroupLastTestKey(profileUuid: String?, group: String): String =
-        "${profileUuid ?: ""}|${URLEncoder.encode(group, "UTF-8")}"
-
-    fun proxyGroupLastTestAt(profileUuid: String?, group: String): Long {
-        val key = proxyGroupLastTestKey(profileUuid, group)
-
-        for (entry in proxyGroupLastTestAtByProfile.split(',')) {
-            val parts = entry.split('=', limit = 2)
-
-            if (parts.size == 2 && parts[0] == key)
-                return parts[1].toLongOrNull() ?: 0L
-        }
-
-        return 0L
-    }
-
-    fun setProxyGroupLastTestAt(profileUuid: String?, group: String, atMillis: Long) {
-        val key = proxyGroupLastTestKey(profileUuid, group)
-
-        val entries = proxyGroupLastTestAtByProfile
-            .split(',')
-            .filter { it.isNotEmpty() && !it.startsWith("$key=") }
-            .toMutableList()
-
-        entries.add("$key=$atMillis")
-
-        // Bound the size: drop the oldest entries (list order is
-        // insertion order, refreshed entries move to the end).
-        while (entries.size > 200)
-            entries.removeAt(0)
-
-        proxyGroupLastTestAtByProfile = entries.joinToString(",")
-    }
 
     var accessControlSort: AppInfoSort by store.enum(
         key = "access_control_sort",

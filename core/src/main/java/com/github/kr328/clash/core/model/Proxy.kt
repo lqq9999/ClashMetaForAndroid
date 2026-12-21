@@ -14,6 +14,11 @@ data class Proxy(
     val delay: Int,
     val tested: Boolean = false,
     var isGroup: Boolean,
+    // Unix-milli time of the delay history entry the displayed delay
+    // came from, 0 when never tested. History is per proxy in the
+    // kernel and shared across groups, so this tells whether the
+    // displayed delay is still fresh no matter which group tested it.
+    val lastTestAt: Long = 0,
 ) : Parcelable {
     override fun writeToParcel(parcel: Parcel, flags: Int) {
         Parcelizer.encodeToParcel(serializer(), parcel, this)
