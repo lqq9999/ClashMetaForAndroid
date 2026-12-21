@@ -36,6 +36,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         // Groups with a delay test currently running. Reloads for these
         // groups are progressive refreshes and must keep the progress UI.
         val testingIndices = mutableSetOf<Int>()
+        // Selector groups already auto-switched away from a dead,
+        // hidden current proxy: page index -> dead proxy name. Stops
+        // concurrent reloads that still see the old selection from
+        // patching again; cleared once a reload sees a live selection.
+        val autoSwitchedFrom = mutableMapOf<Int, String>()
 
         val design = ProxyDesign(
             this,
@@ -259,16 +264,89 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     }
                                 }
                                 val state = states[it.index]
+                                val groupName = names[it.index]
 
                                 state.now = group.now
                                 groupTypes[it.index] = group.type
+
+                                // A selector group whose current proxy
+                                // is dead and hidden by the hide-timeout
+                                // filter would leave the user on a dead
+                                // node they cannot even see: switch to
+                                // the fastest live proxy instead. Only
+                                // while hiding is on (visible dead
+                                // nodes are the user's to judge), never
+                                // for the 回家 group (its nodes are
+                                // never hidden), and not mid-test (the
+                                // final reload after the test handles
+                                // it with fresh results). url-test /
+                                // fallback groups have their own
+                                // fallback and are left alone.
+                                val nowProxy = group.proxies.firstOrNull { p ->
+                                    p.name == group.now
+                                }
+                                val nowDeadAndHidden =
+                                    group.type == "Selector" &&
+                                        uiStore.proxyHideTimeout &&
+                                        !groupName.contains("回家") &&
+                                        !keepUrlTesting &&
+                                        nowProxy != null &&
+                                        !nowProxy.keepsPosition() &&
+                                        nowProxy.tested &&
+                                        nowProxy.delay >= 65535
+
+                                if (!nowDeadAndHidden) {
+                                    autoSwitchedFrom.remove(it.index)
+                                } else if (autoSwitchedFrom[it.index] != group.now) {
+                                    val alive = group.proxies.filter { p ->
+                                        p.tested && p.delay < 65535
+                                    }
+                                    // Prefer a real proxy; a sub-group
+                                    // (delay = its leaf node's) only if
+                                    // no real proxy is alive. Built-ins
+                                    // (DIRECT / REJECT / ...) never.
+                                    val candidate =
+                                        alive.filter { p -> !p.keepsPosition() }
+                                            .minByOrNull { p -> p.delay }
+                                            ?: alive.filter { p -> p.isGroup }
+                                                .minByOrNull { p -> p.delay }
+
+                                    if (candidate != null) {
+                                        // Claim before suspending so
+                                        // racing reloads with the stale
+                                        // selection do not patch again.
+                                        // No candidate: leave unclaimed,
+                                        // a later reload (e.g. after a
+                                        // test) may find a live proxy.
+                                        autoSwitchedFrom[it.index] = group.now
+
+                                        val switched = withClash {
+                                            patchSelector(groupName, candidate.name)
+                                        }
+
+                                        if (switched) {
+                                            state.now = candidate.name
+
+                                            // Other pages show this
+                                            // group as a nested card;
+                                            // refresh them all.
+                                            design.requests.trySend(
+                                                ProxyDesign.Request.ReloadAll
+                                            )
+                                        }
+                                    }
+                                }
 
                                 // Optionally hide tested-and-timed-out
                                 // proxies, including the one in use and
                                 // the pinned one. Sub-groups are never
                                 // hidden: their delay means something
-                                // else.
-                                val visible = if (uiStore.proxyHideTimeout) {
+                                // else. The 回家 group never hides
+                                // anything: its nodes stay visible
+                                // whether alive or dead.
+                                val visible = if (uiStore.proxyHideTimeout &&
+                                    !groupName.contains("回家")
+                                ) {
                                     group.proxies.filter { proxy ->
                                         // Nested groups and built-ins
                                         // (REJECT always "times out")
@@ -284,8 +362,16 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // Nested groups (Telegram, TikTok,
                                 // ...) stay exactly where the
                                 // config put them; real proxies are
-                                // sorted among their own slots.
-                                val proxies = if (sort == ProxySort.Delay) {
+                                // sorted among their own slots. The
+                                // all-nodes group (全部节点 / 所有节点)
+                                // is never delay-sorted: it keeps the
+                                // configured order, whether the sort
+                                // was picked by hand or applied after
+                                // a manual test.
+                                val proxies = if (sort == ProxySort.Delay &&
+                                    !groupName.contains("全部节点") &&
+                                    !groupName.contains("所有节点")
+                                ) {
                                     sortByDelayKeepingGroups(visible)
                                 } else {
                                     visible
