@@ -385,10 +385,18 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
  * equal delays (untested / timed out) keep their relative order.
  */
 private fun sortByDelayKeepingGroups(proxies: List<Proxy>): List<Proxy> {
-    val sorted = proxies.filter { !it.isGroup }.sortedBy { it.delay }
+    // Nested groups and built-in pseudo proxies (DIRECT / REJECT / PASS
+    // etc.) are not real nodes: keep them at their configured positions
+    // and delay-sort only the real proxies among their own slots.
+    fun Proxy.keepsPosition(): Boolean = isGroup || type in setOf(
+        "Direct", "Reject", "RejectDrop", "Compatible",
+        "Pass", "PassRule", "Rematch", "Dns",
+    )
+
+    val sorted = proxies.filter { !it.keepsPosition() }.sortedBy { it.delay }
     var next = 0
 
     return proxies.map { proxy ->
-        if (proxy.isGroup) proxy else sorted[next++]
+        if (proxy.keepsPosition()) proxy else sorted[next++]
     }
 }
