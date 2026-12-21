@@ -171,7 +171,13 @@ class ProxyDesign(
         }
     }
 
-    fun requestUrlTesting(manual: Boolean = true) {
+    // No-arg overload for the data-binding onClick expressions in
+    // design_proxy.xml, which cannot see Kotlin default arguments.
+    fun requestUrlTesting() {
+        requestUrlTesting(true)
+    }
+
+    fun requestUrlTesting(manual: Boolean) {
         if (urlTesting)
             return
 
