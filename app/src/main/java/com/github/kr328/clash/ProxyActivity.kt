@@ -6,6 +6,7 @@ import com.github.kr328.clash.core.model.Proxy
 import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.model.ProxyState
+import com.github.kr328.clash.design.store.UiStore
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
 import kotlinx.coroutines.delay
@@ -70,6 +71,55 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         // re-sort.
         val checkingIndices = mutableSetOf<Int>()
 
+        // Merge persisted delay results into a freshly queried group.
+        // Kernel delay history is lost when switching profiles reloads
+        // the config, so without this every switch blanks the delays
+        // and the enter auto-test immediately re-tests everything.
+        // Nodes with kernel history keep it (and refresh the cache
+        // when writeBack, i.e. not on mid-test polling reloads);
+        // nodes without it fall back to the cached delay/time, so
+        // display, sorting, hide-timeout and freshness all see the
+        // last known result until the scheduled re-test. Sub-group
+        // cards are cached by card name like any other proxy; their
+        // delay is their leaf node's. No active profile: no cache
+        // access at all, so results never leak across profiles.
+        fun mergeDelayCache(
+            proxies: List<Proxy>,
+            writeBack: Boolean
+        ): List<Proxy> {
+            val uuid = activeProfileUuid
+
+            if (uuid.isNullOrEmpty())
+                return proxies
+
+            val cache = uiStore.proxyDelayCacheFor(uuid)
+            val updates = mutableMapOf<String, UiStore.DelayCacheEntry>()
+
+            val merged = proxies.map { proxy ->
+                if (proxy.tested && proxy.lastTestAt > 0) {
+                    if (writeBack) {
+                        updates[proxy.name] =
+                            UiStore.DelayCacheEntry(proxy.delay, proxy.lastTestAt)
+                    }
+
+                    proxy
+                } else {
+                    cache[proxy.name]?.let { entry ->
+                        proxy.copy(
+                            delay = entry.delay,
+                            tested = true,
+                            lastTestAt = entry.lastTestAt
+                        )
+                    } ?: proxy
+                }
+            }
+
+            if (writeBack && updates.isNotEmpty())
+                uiStore.updateProxyDelayCache(uuid, updates)
+
+            return merged
+        }
+
         fun maybeAutoTestOnEnter(index: Int) {
             if (!uiStore.proxyAutoTestOnEnter || !activityStarted)
                 return
@@ -97,10 +147,15 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     // node's (shared history). A nested group can
                     // therefore trigger a test when its leaf nodes are
                     // stale, but not again within the window. Built-ins
-                    // (DIRECT / REJECT / ...) never count.
-                    val targets = group.proxies.filter {
-                        it.isGroup || !it.keepsPosition()
-                    }
+                    // (DIRECT / REJECT / ...) never count. Cached
+                    // results are merged first: after switching back
+                    // to a profile the kernel history is gone, but
+                    // nodes tested within the window must not be
+                    // re-tested just for that.
+                    val targets = mergeDelayCache(group.proxies, writeBack = true)
+                        .filter {
+                            it.isGroup || !it.keepsPosition()
+                        }
 
                     if (targets.isEmpty())
                         return@launch
@@ -269,6 +324,17 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 state.now = group.now
                                 groupTypes[it.index] = group.type
 
+                                // Restore delays kept across profile
+                                // switches (kernel history is gone
+                                // after a reload). Mid-test polling
+                                // reloads merge for display but do
+                                // not write the cache back every
+                                // 500ms; the final reload writes.
+                                val mergedProxies = mergeDelayCache(
+                                    group.proxies,
+                                    writeBack = !keepUrlTesting
+                                )
+
                                 // A selector group whose current proxy
                                 // is dead and hidden by the hide-timeout
                                 // filter would leave the user on a dead
@@ -282,7 +348,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // it with fresh results). url-test /
                                 // fallback groups have their own
                                 // fallback and are left alone.
-                                val nowProxy = group.proxies.firstOrNull { p ->
+                                val nowProxy = mergedProxies.firstOrNull { p ->
                                     p.name == group.now
                                 }
                                 val nowDeadAndHidden =
@@ -298,7 +364,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 if (!nowDeadAndHidden) {
                                     autoSwitchedFrom.remove(it.index)
                                 } else if (autoSwitchedFrom[it.index] != group.now) {
-                                    val alive = group.proxies.filter { p ->
+                                    val alive = mergedProxies.filter { p ->
                                         p.tested && p.delay < 65535
                                     }
                                     // Prefer a real proxy; a sub-group
@@ -347,7 +413,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 val visible = if (uiStore.proxyHideTimeout &&
                                     !groupName.contains("回家")
                                 ) {
-                                    group.proxies.filter { proxy ->
+                                    mergedProxies.filter { proxy ->
                                         // Nested groups and built-ins
                                         // (REJECT always "times out")
                                         // are never hidden.
@@ -355,7 +421,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                             !(proxy.tested && proxy.delay >= 65535)
                                     }
                                 } else {
-                                    group.proxies
+                                    mergedProxies
                                 }
 
                                 // Sort by delay only real proxies.

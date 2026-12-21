@@ -8,6 +8,8 @@ import com.github.kr328.clash.common.store.asStoreProvider
 import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.design.model.AppInfoSort
 import com.github.kr328.clash.design.model.DarkMode
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 class UiStore(context: Context) {
     private val store = Store(
@@ -142,6 +144,113 @@ class UiStore(context: Context) {
         defaultValue = true
     )
 
+    // Delay results kept across profile switches. Kernel delay
+    // history is in-memory only and is lost when a profile switch
+    // reloads the config (proxies are rebuilt), so the last known
+    // delay per profile + proxy name is persisted here and merged
+    // back into the list until the node is re-tested on schedule.
+    // Stored as "uuid|urlEncode(name)=delay:lastTestAt,..." in
+    // least-recently-updated order, capped so stale entries from
+    // deleted profiles/nodes age out. No expiry: an old delay is
+    // still shown until a re-test replaces it.
+    class DelayCacheEntry(val delay: Int, val lastTestAt: Long)
+
+    private var proxyDelayCache: String by store.string(
+        key = "proxy_delay_cache",
+        defaultValue = ""
+    )
+
+    private var delayCacheLoaded = false
+    private val delayCacheEntries = LinkedHashMap<String, DelayCacheEntry>()
+
+    private fun loadDelayCache() {
+        if (delayCacheLoaded)
+            return
+
+        delayCacheLoaded = true
+
+        for (entry in proxyDelayCache.split(',')) {
+            val parts = entry.split('=', limit = 2)
+
+            if (parts.size != 2)
+                continue
+
+            val values = parts[1].split(':', limit = 2)
+            val delay = values.getOrNull(0)?.toIntOrNull()
+            val lastTestAt = values.getOrNull(1)?.toLongOrNull()
+
+            if (delay != null && lastTestAt != null)
+                delayCacheEntries[parts[0]] = DelayCacheEntry(delay, lastTestAt)
+        }
+    }
+
+    // Cached delays for one profile, keyed by proxy name. Empty when
+    // there is no active profile, so results never leak across
+    // profiles.
+    fun proxyDelayCacheFor(profileUuid: String?): Map<String, DelayCacheEntry> {
+        if (profileUuid.isNullOrEmpty())
+            return emptyMap()
+
+        loadDelayCache()
+
+        val prefix = "$profileUuid|"
+        val result = mutableMapOf<String, DelayCacheEntry>()
+
+        for ((key, entry) in delayCacheEntries) {
+            if (key.startsWith(prefix)) {
+                val name = try {
+                    URLDecoder.decode(key.removePrefix(prefix), "UTF-8")
+                } catch (e: Exception) {
+                    continue
+                }
+
+                result[name] = entry
+            }
+        }
+
+        return result
+    }
+
+    // Records results that are newer than what is cached. Callers
+    // skip this during test polling to avoid writing on every
+    // progressive refresh; the final reload after a test writes.
+    fun updateProxyDelayCache(
+        profileUuid: String?,
+        updates: Map<String, DelayCacheEntry>
+    ) {
+        if (profileUuid.isNullOrEmpty() || updates.isEmpty())
+            return
+
+        loadDelayCache()
+
+        var changed = false
+
+        for ((name, entry) in updates) {
+            val key = "$profileUuid|" + URLEncoder.encode(name, "UTF-8")
+            val existing = delayCacheEntries[key]
+
+            if (existing == null || entry.lastTestAt > existing.lastTestAt) {
+                // Re-insert so updated entries move to the newest end.
+                delayCacheEntries.remove(key)
+                delayCacheEntries[key] = entry
+                changed = true
+            }
+        }
+
+        if (!changed)
+            return
+
+        while (delayCacheEntries.size > DELAY_CACHE_LIMIT) {
+            val eldest = delayCacheEntries.keys.iterator().next()
+
+            delayCacheEntries.remove(eldest)
+        }
+
+        proxyDelayCache = delayCacheEntries.entries.joinToString(",") { (key, entry) ->
+            "$key=${entry.delay}:${entry.lastTestAt}"
+        }
+    }
+
     var accessControlSort: AppInfoSort by store.enum(
         key = "access_control_sort",
         defaultValue = AppInfoSort.Label,
@@ -160,6 +269,7 @@ class UiStore(context: Context) {
 
     companion object {
         private const val PREFERENCE_NAME = "ui"
+        private const val DELAY_CACHE_LIMIT = 3000
 
         val Context.mainActivityAlias: ComponentName
             get() = ComponentName(this, "com.github.kr328.clash.MainActivityAlias")
