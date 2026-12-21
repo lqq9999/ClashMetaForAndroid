@@ -183,6 +183,11 @@
             android:exported="false"
             android:label="@string/help" />
         <activity
+            android:name=".WebDavBackupActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/webdav_backup" />
+        <activity
             android:name=".FilesActivity"
             android:configChanges="uiMode"
             android:exported="false"
@@ -196,6 +201,10 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
             android:value="explanation_for_special_use"/>
         </service>
+        <service
+            android:name=".backup.WebDavBackupJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
         <service
             android:name=".TileService"
             android:exported="true"

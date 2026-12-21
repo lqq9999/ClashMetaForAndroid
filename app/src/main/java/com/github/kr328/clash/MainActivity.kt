@@ -21,6 +21,8 @@ import com.github.kr328.clash.util.startClashService
 import com.github.kr328.clash.util.stopClashService
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
+import com.github.kr328.clash.backup.BackupManager
+import kotlinx.coroutines.launch
 import com.github.kr328.clash.core.bridge.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -34,6 +36,19 @@ class MainActivity : BaseActivity<MainDesign>() {
         val design = MainDesign(this)
 
         setContentDesign(design)
+
+        // WebDAV backup: re-arm the periodic job, catch up if the
+        // interval elapsed while the app was away, and restart
+        // Clash once if a restore asked for it.
+        BackupManager.scheduleAutoBackup(this)
+        launch(Dispatchers.IO) {
+            BackupManager.backupIfOverdue(this@MainActivity)
+        }
+        if (uiStore.webdavRestartClash) {
+            uiStore.webdavRestartClash = false
+            if (!clashRunning)
+                design.startClash()
+        }
 
         design.fetch()
 

@@ -144,6 +144,52 @@ class UiStore(context: Context) {
         defaultValue = true
     )
 
+    // WebDAV backup (e.g. Jianguoyun). The app password is stored
+    // only on this device: it is stripped from the backup zip and
+    // written back after a restore so the current config survives.
+    var webdavUrl: String by store.string(
+        key = "webdav_url",
+        defaultValue = "https://dav.jianguoyun.com/dav/"
+    )
+
+    var webdavUsername: String by store.string(
+        key = "webdav_username",
+        defaultValue = ""
+    )
+
+    var webdavPassword: String by store.string(
+        key = "webdav_password",
+        defaultValue = ""
+    )
+
+    var webdavFolder: String by store.string(
+        key = "webdav_folder",
+        defaultValue = "cmfa-backup"
+    )
+
+    // 0 = off, 1 = daily, 7 = weekly.
+    var webdavAutoIntervalDays: Int by store.int(
+        key = "webdav_auto_interval_days",
+        defaultValue = 0
+    )
+
+    var webdavLastBackupAt: Long by store.long(
+        key = "webdav_last_backup_at",
+        defaultValue = 0L
+    )
+
+    var webdavLastBackupResult: String by store.string(
+        key = "webdav_last_backup_result",
+        defaultValue = ""
+    )
+
+    // Set before the process restart that finishes a restore when
+    // Clash was running; MainActivity starts Clash once and clears.
+    var webdavRestartClash: Boolean by store.boolean(
+        key = "webdav_restart_clash",
+        defaultValue = false
+    )
+
     // Delay results kept across profile switches. Kernel delay
     // history is in-memory only and is lost when a profile switch
     // reloads the config (proxies are rebuilt), so the last known
