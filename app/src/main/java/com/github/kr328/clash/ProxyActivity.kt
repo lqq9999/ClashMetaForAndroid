@@ -567,6 +567,30 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     design.requests.send(
                                         ProxyDesign.Request.Reload(it.index, finalSort)
                                     )
+
+                                    // The test also covered the leaf
+                                    // proxies of nested sub-groups
+                                    // (expanded in the kernel), but
+                                    // those groups' own pages were
+                                    // not refreshed, so their
+                                    // dead-and-hidden auto-switch
+                                    // check never ran until the user
+                                    // opened the page. Reload every
+                                    // other page once so the check,
+                                    // subtitles and delay cache all
+                                    // run now; a page still mid-test
+                                    // keeps its order/progress via
+                                    // testingIndices in the Reload
+                                    // handler. An auto-switch there
+                                    // sends ReloadAll, which syncs
+                                    // this page's nested card.
+                                    names.indices.forEach { idx ->
+                                        if (idx != it.index) {
+                                            design.requests.trySend(
+                                                ProxyDesign.Request.Reload(idx)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
