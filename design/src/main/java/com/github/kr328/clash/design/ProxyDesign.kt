@@ -38,6 +38,10 @@ class ProxyDesign(
         data class Select(val index: Int, val name: String) : Request()
         data class UrlTest(val index: Int, val manual: Boolean = true) : Request()
         data class UrlTestProxy(val index: Int, val name: String) : Request()
+
+        // A group page became the displayed one (initial page is
+        // reported by the activity after layout; this covers switches).
+        data class PageShown(val index: Int) : Request()
     }
 
     private val binding = DesignProxyBinding
@@ -55,6 +59,12 @@ class ProxyDesign(
         get() = binding.pagesView.adapter!! as ProxyPageAdapter
 
     private var horizontalScrolling = false
+
+    // False until the pager has been positioned on the last-used
+    // group. PageShown is only reported after that, so the initial
+    // layout (which may briefly select page 0) does not auto-test
+    // the wrong group; the activity reports the initial page itself.
+    private var initialPagePositioned = false
     private val verticalBottomScrolled: Boolean
         get() = adapter.states[binding.pagesView.currentItem].bottom
     private var urlTesting: Boolean
@@ -157,6 +167,11 @@ class ProxyDesign(
                         // Refresh so delay results measured on another
                         // page (or by auto test) are not stale here.
                         requests.trySend(Request.Reload(position))
+
+                        // Let the activity auto-test this group on
+                        // enter/switch if that setting is enabled.
+                        if (initialPagePositioned)
+                            requests.trySend(Request.PageShown(position))
                     }
                 })
             }
@@ -170,6 +185,8 @@ class ProxyDesign(
             binding.pagesView.post {
                 if (initialPosition > 0)
                     binding.pagesView.setCurrentItem(initialPosition, false)
+
+                initialPagePositioned = true
             }
         }
     }
@@ -180,15 +197,32 @@ class ProxyDesign(
         requestUrlTesting(true)
     }
 
+    val currentPageIndex: Int
+        get() = binding.pagesView.currentItem
+
     fun requestUrlTesting(manual: Boolean) {
-        if (urlTesting)
-            return
+        requestUrlTestingAt(binding.pagesView.currentItem, manual)
+    }
 
-        urlTesting = true
+    // Start a group delay test for a specific page. Returns false if
+    // that page is already testing (nothing was started).
+    fun requestUrlTestingAt(index: Int, manual: Boolean): Boolean {
+        if (binding.pagesView.adapter == null)
+            return false
 
-        requests.trySend(Request.UrlTest(binding.pagesView.currentItem, manual))
+        if (index !in adapter.states.indices)
+            return false
+
+        if (adapter.states[index].urlTesting)
+            return false
+
+        adapter.states[index].urlTesting = true
+
+        requests.trySend(Request.UrlTest(index, manual))
 
         updateUrlTestButtonStatus()
+
+        return true
     }
 
     fun setProxyTesting(index: Int, name: String, testing: Boolean) {

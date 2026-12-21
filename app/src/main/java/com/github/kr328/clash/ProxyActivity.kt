@@ -29,6 +29,10 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         // groups are progressive refreshes and must keep the progress UI.
         val testingIndices = mutableSetOf<Int>()
 
+        // Last enter/switch auto-test time per group, so flipping
+        // between pages does not re-test the same group repeatedly.
+        val lastEnterAutoTestAt = LongArray(names.size)
+
         val design = ProxyDesign(
             this,
             mode,
@@ -36,9 +40,45 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             uiStore
         )
 
+        // Auto-test a group when it becomes the displayed page (on
+        // entering the proxy page or switching to it), at most once
+        // per minute per group. Treated as a manual test, so the
+        // sort-by-delay-after-test setting applies; the timed
+        // continuous rounds below stay manual = false and never
+        // re-sort.
+        fun maybeAutoTestOnEnter(index: Int) {
+            if (!uiStore.proxyAutoTestOnEnter || !activityStarted)
+                return
+
+            if (index !in names.indices || index in testingIndices)
+                return
+
+            val now = System.currentTimeMillis()
+
+            if (now - lastEnterAutoTestAt[index] < 60_000L)
+                return
+
+            // Record even if a group test is already running (started
+            // manually or by the timed rounds): its results are fresh,
+            // so there is nothing to gain from re-testing right after.
+            lastEnterAutoTestAt[index] = now
+
+            design.requestUrlTestingAt(index, manual = true)
+        }
+
         setContentDesign(design)
 
         design.requests.send(ProxyDesign.Request.ReloadAll)
+
+        // Initial page: wait a beat so the design has positioned the
+        // pager on the last-used group, then auto-test that group.
+        // Page switches after this arrive as Request.PageShown.
+        launch {
+            delay(500)
+
+            if (isActive && names.isNotEmpty())
+                maybeAutoTestOnEnter(design.currentPageIndex)
+        }
 
         // Automatic continuous delay test of the currently displayed
         // group. Runs in the activity scope, so it stops when the page is
@@ -100,6 +140,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 design.requests.trySend(ProxyDesign.Request.Reload(idx))
                             }
                         }
+                        is ProxyDesign.Request.PageShown -> {
+                            maybeAutoTestOnEnter(it.index)
+                        }
                         is ProxyDesign.Request.Reload -> {
                             val keepUrlTesting = it.index in testingIndices
 
@@ -118,12 +161,13 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 groupTypes[it.index] = group.type
 
                                 // Optionally hide tested-and-timed-out
-                                // proxies, but never the one in use or
-                                // the pinned one.
+                                // proxies, including the one in use and
+                                // the pinned one. Sub-groups are never
+                                // hidden: their delay means something
+                                // else.
                                 val proxies = if (uiStore.proxyHideTimeout) {
                                     group.proxies.filter { proxy ->
-                                        proxy.name == group.now ||
-                                            proxy.name == group.fixed ||
+                                        proxy.isGroup ||
                                             !(proxy.tested && proxy.delay >= 65535)
                                     }
                                 } else {

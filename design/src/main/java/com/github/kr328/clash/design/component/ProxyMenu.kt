@@ -100,6 +100,9 @@ class ProxyMenu(
             R.id.auto_sort_by_delay -> {
                 uiStore.proxyAutoSortByDelay = item.isChecked
             }
+            R.id.auto_test_on_enter -> {
+                uiStore.proxyAutoTestOnEnter = item.isChecked
+            }
             else -> return false
         }
 
@@ -191,6 +194,7 @@ class ProxyMenu(
             findItem(R.id.not_selectable).isChecked = uiStore.proxyExcludeNotSelectable
             findItem(R.id.hide_timeout).isChecked = uiStore.proxyHideTimeout
             findItem(R.id.auto_sort_by_delay).isChecked = uiStore.proxyAutoSortByDelay
+            findItem(R.id.auto_test_on_enter).isChecked = uiStore.proxyAutoTestOnEnter
 
             when (uiStore.proxyLine){
                 1 -> findItem(R.id.single).isChecked = true

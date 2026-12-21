@@ -53,6 +53,10 @@
         android:id="@+id/auto_sort_by_delay"
         android:checkable="true"
         android:title="@string/auto_sort_by_delay" />
+    <item
+        android:id="@+id/auto_test_on_enter"
+        android:checkable="true"
+        android:title="@string/auto_test_on_enter" />
     <item android:title="@string/sort">
         <menu>
             <group android:checkableBehavior="single">

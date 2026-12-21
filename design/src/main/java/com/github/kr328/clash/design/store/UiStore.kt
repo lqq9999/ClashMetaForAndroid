@@ -81,11 +81,18 @@ class UiStore(context: Context) {
         defaultValue = 0
     )
 
-    // Hide proxies that were tested and timed out (the currently used
-    // proxy is always kept visible).
+    // Hide proxies that were tested and timed out, including the
+    // currently used / pinned one (sub-groups are never hidden).
     var proxyHideTimeout: Boolean by store.boolean(
         key = "proxy_hide_timeout",
         defaultValue = false
+    )
+
+    // Automatically delay-test the displayed group when entering the
+    // proxy page or switching to another group page.
+    var proxyAutoTestOnEnter: Boolean by store.boolean(
+        key = "proxy_auto_test_on_enter",
+        defaultValue = true
     )
 
     // After a manual group delay test, sort the list by delay.
