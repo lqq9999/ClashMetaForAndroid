@@ -80,7 +80,8 @@ object BackupManager {
             store.webdavLastBackupResult = result
             return result
         } catch (e: Exception) {
-            store.webdavLastBackupResult = "备份失败：${e.message ?: e.javaClass.simpleName}"
+            store.webdavLastBackupResult =
+                "备份失败：${e.javaClass.simpleName}: ${e.message ?: "无详细信息"}"
             throw e
         } finally {
             zip.delete()
@@ -398,7 +399,20 @@ object BackupManager {
         Process.killProcess(Process.myPid())
     }
 
+    /**
+     * (Re)schedule the periodic auto-backup job. Scheduling must
+     * never break the caller (manual backup, app start), so any
+     * failure is swallowed here.
+     */
     fun scheduleAutoBackup(context: Context) {
+        try {
+            scheduleAutoBackupInternal(context)
+        } catch (e: Throwable) {
+            // Auto-backup is best-effort; manual backup still works.
+        }
+    }
+
+    private fun scheduleAutoBackupInternal(context: Context) {
         val store = UiStore(context)
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
         val days = store.webdavAutoIntervalDays
@@ -423,6 +437,14 @@ object BackupManager {
 
     /** Blocking; call on IO. Backs up once if the interval elapsed. */
     fun backupIfOverdue(context: Context) {
+        try {
+            backupIfOverdueInternal(context)
+        } catch (e: Throwable) {
+            // Best-effort catch-up; never break app start.
+        }
+    }
+
+    private fun backupIfOverdueInternal(context: Context) {
         val store = UiStore(context)
         val days = store.webdavAutoIntervalDays
         if (days <= 0 || !isConfigured(store)) return

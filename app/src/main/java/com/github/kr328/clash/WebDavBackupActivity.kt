@@ -4,6 +4,7 @@ import androidx.appcompat.app.AlertDialog
 import com.github.kr328.clash.backup.BackupManager
 import com.github.kr328.clash.design.WebDavBackupDesign
 import com.github.kr328.clash.util.stopClashService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -21,54 +22,72 @@ class WebDavBackupActivity : BaseActivity<WebDavBackupDesign>() {
             select<Unit> {
                 events.onReceive { }
                 design.requests.onReceive {
-                    when (it) {
-                        WebDavBackupDesign.Request.Test -> design.runAction("测试连接中…") {
-                            BackupManager.testConnection(this@WebDavBackupActivity)
+                    // Never let a failure here kill main(): that closes
+                    // the page and the user just sees it bounce back to
+                    // Settings with no explanation.
+                    try {
+                        when (it) {
+                            WebDavBackupDesign.Request.Test -> design.runAction("测试连接") {
+                                BackupManager.testConnection(this@WebDavBackupActivity)
+                            }
+                            WebDavBackupDesign.Request.Backup -> design.runAction("备份") {
+                                BackupManager.backupNow(this@WebDavBackupActivity)
+                            }
+                            WebDavBackupDesign.Request.Restore -> design.restore()
+                            WebDavBackupDesign.Request.IntervalChanged -> {
+                                design.saveConfig()
+                                BackupManager.scheduleAutoBackup(this@WebDavBackupActivity)
+                                design.setStatus("自动备份设置已保存")
+                            }
                         }
-                        WebDavBackupDesign.Request.Backup -> design.runAction("备份中…") {
-                            BackupManager.backupNow(this@WebDavBackupActivity)
-                        }
-                        WebDavBackupDesign.Request.Restore -> design.restore()
-                        WebDavBackupDesign.Request.IntervalChanged -> {
-                            design.saveConfig()
-                            BackupManager.scheduleAutoBackup(this@WebDavBackupActivity)
-                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        design.reportError("操作", e)
                     }
                 }
             }
         }
     }
 
-    private fun WebDavBackupDesign.runAction(busyText: String, action: () -> String) {
-        saveConfig()
-        BackupManager.scheduleAutoBackup(this@WebDavBackupActivity)
-        setBusy(true, busyText)
-        launch {
+    private fun WebDavBackupDesign.reportError(action: String, e: Throwable) {
+        try {
+            setBusy(false)
+        } catch (ignored: Throwable) {
+            // Status line below is the important part.
+        }
+        setStatus("$action 失败：${e.javaClass.simpleName}: ${e.message ?: "无详细信息"}")
+    }
+
+    private fun WebDavBackupDesign.runAction(actionName: String, action: () -> String) {
+        // NOTE: launch must be the activity's MainScope. The design's
+        // own scope is Dispatchers.Unconfined, so a bare launch here
+        // resumes after withContext(IO) on an IO thread and touching
+        // views then throws CalledFromWrongThreadException, crashing
+        // the page instead of showing the result/error.
+        this@WebDavBackupActivity.launch {
             try {
+                saveConfig()
+                BackupManager.scheduleAutoBackup(this@WebDavBackupActivity)
+                setBusy(true, "$actionName 中…")
                 val result = withContext(Dispatchers.IO) { action() }
                 setBusy(false)
+                refreshStatus()
                 setStatus(result)
-                refreshStatusLine(result)
-            } catch (e: Exception) {
-                setBusy(false)
-                setStatus(e.message ?: "失败：${e.javaClass.simpleName}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportError(actionName, e)
             }
         }
     }
 
-    private fun WebDavBackupDesign.refreshStatusLine(result: String) {
-        // Keep the action result visible; append last-backup info.
-        val current = result
-        refreshStatus()
-        setStatus(current)
-    }
-
     private fun WebDavBackupDesign.restore() {
-        saveConfig()
-        BackupManager.scheduleAutoBackup(this@WebDavBackupActivity)
-        setBusy(true, "读取远程备份列表…")
-        launch {
+        this@WebDavBackupActivity.launch {
             try {
+                saveConfig()
+                BackupManager.scheduleAutoBackup(this@WebDavBackupActivity)
+                setBusy(true, "读取远程备份列表…")
                 val backups = withContext(Dispatchers.IO) {
                     BackupManager.listRemoteBackups(this@WebDavBackupActivity)
                 }
@@ -85,24 +104,26 @@ class WebDavBackupActivity : BaseActivity<WebDavBackupDesign>() {
                     }
                     .setNegativeButton("取消", null)
                     .show()
-            } catch (e: Exception) {
-                setBusy(false)
-                setStatus(e.message ?: "失败：${e.javaClass.simpleName}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportError("读取备份列表", e)
             }
         }
     }
 
     private fun WebDavBackupDesign.confirmRestore(remoteName: String) {
-        setBusy(true, "下载 $remoteName …")
-        launch {
+        this@WebDavBackupActivity.launch {
             val zip: File
             try {
+                setBusy(true, "下载 $remoteName …")
                 zip = withContext(Dispatchers.IO) {
                     BackupManager.downloadBackup(this@WebDavBackupActivity, remoteName)
                 }
-            } catch (e: Exception) {
-                setBusy(false)
-                setStatus(e.message ?: "下载失败")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportError("下载备份", e)
                 return@launch
             }
             setBusy(false)
@@ -119,9 +140,9 @@ class WebDavBackupActivity : BaseActivity<WebDavBackupDesign>() {
     }
 
     private fun WebDavBackupDesign.doRestore(zip: File) {
-        setBusy(true, "恢复中，完成后自动重启…")
-        launch {
+        this@WebDavBackupActivity.launch {
             try {
+                setBusy(true, "恢复中，完成后自动重启…")
                 val wasRunning = clashRunning
                 if (wasRunning) {
                     stopClashService()
@@ -131,9 +152,10 @@ class WebDavBackupActivity : BaseActivity<WebDavBackupDesign>() {
                     BackupManager.restoreFromZip(this@WebDavBackupActivity, zip, wasRunning)
                 }
                 BackupManager.restartApp(this@WebDavBackupActivity)
-            } catch (e: Exception) {
-                setBusy(false)
-                setStatus("恢复失败：${e.message ?: e.javaClass.simpleName}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                reportError("恢复", e)
             }
         }
     }

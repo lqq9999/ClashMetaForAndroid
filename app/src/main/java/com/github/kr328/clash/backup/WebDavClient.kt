@@ -4,6 +4,7 @@ import android.util.Base64
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.ProtocolException
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -32,9 +33,38 @@ class WebDavClient(
     private fun encodeSegment(segment: String): String =
         URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 
+    /**
+     * Android's HttpURLConnection.setRequestMethod only accepts the
+     * fixed JDK list (GET/POST/HEAD/OPTIONS/PUT/DELETE/TRACE) and
+     * throws ProtocolException("Invalid HTTP method: MKCOL") for
+     * WebDAV verbs. The underlying implementation just sends the
+     * protected `method` field, so set it by reflection as a
+     * fallback (the field is part of the documented SDK surface).
+     */
+    private fun setMethod(connection: HttpURLConnection, method: String) {
+        try {
+            connection.requestMethod = method
+            return
+        } catch (e: ProtocolException) {
+            // Fall through to reflection for MKCOL/PROPFIND.
+        }
+        try {
+            val field = HttpURLConnection::class.java.getDeclaredField("method")
+            field.isAccessible = true
+            field.set(connection, method)
+        } catch (e: Exception) {
+            throw WebDavException(
+                "此系统不支持 WebDAV 方法 $method（${e.javaClass.simpleName}: ${e.message}）"
+            )
+        }
+        if (connection.requestMethod != method) {
+            throw WebDavException("此系统不支持 WebDAV 方法 $method")
+        }
+    }
+
     private fun open(url: String, method: String): HttpURLConnection {
         val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = method
+        setMethod(connection, method)
         connection.connectTimeout = 15_000
         connection.readTimeout = 60_000
         connection.instanceFollowRedirects = true
