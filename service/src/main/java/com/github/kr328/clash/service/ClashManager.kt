@@ -86,14 +86,32 @@ class ClashManager(private val context: Context) : IClashManager,
     }
 
     // Fill appPackage/appLabel from the connection owner. The
-    // kernel metadata uid (find-process) wins; otherwise ask
-    // ConnectivityManager who owns the source socket. Any failure
-    // leaves the fields empty and the UI shows 未知应用.
+    // kernel side resolves uid/package from the raw socket
+    // addresses (process carries the package name in CMFA builds);
+    // otherwise ask ConnectivityManager who owns the source
+    // socket. Any failure leaves the fields empty and the UI
+    // shows 未知应用.
     private fun resolveApp(connection: ConnectionInfo) {
         try {
+            // Package name straight from the kernel lookup.
+            if (connection.process.contains('.')) {
+                val pm = context.packageManager
+                val label = runCatching {
+                    pm.getApplicationInfo(connection.process, 0).loadLabel(pm).toString()
+                }.getOrNull()
+
+                if (label != null) {
+                    connection.appPackage = connection.process
+                    connection.appLabel = label
+                    return
+                }
+            }
+
             var uid = connection.uid
 
-            if (uid <= 0 && Build.VERSION.SDK_INT >= 29) {
+            if (uid <= 0 && Build.VERSION.SDK_INT >= 29 &&
+                connection.destinationIP.isNotEmpty() && connection.destinationIP != "::"
+            ) {
                 val key = "${connection.network}|${connection.sourceIP}:${connection.sourcePort}" +
                     "|${connection.destinationIP}:${connection.destinationPort}"
 

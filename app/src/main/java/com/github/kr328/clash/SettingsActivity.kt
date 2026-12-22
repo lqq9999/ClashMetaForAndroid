@@ -28,8 +28,6 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             startActivity(MetaFeatureSettingsActivity::class.intent)
                         SettingsDesign.Request.StartWebDavBackup ->
                             startActivity(WebDavBackupActivity::class.intent)
-                        SettingsDesign.Request.StartConnections ->
-                            startActivity(ConnectionsActivity::class.intent)
                     }
                 }
             }

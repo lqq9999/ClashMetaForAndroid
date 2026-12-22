@@ -1,5 +1,10 @@
 package com.github.kr328.clash
 
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.ConnectionInfo
@@ -92,20 +97,21 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
                 }
                 val chain = connection.chains.joinToString(" → ")
 
-                AlertDialog.Builder(this@ConnectionsActivity)
-                    .setTitle("改分流规则")
-                    .setMessage(
-                        "$title:${connection.destinationPort}\n" +
-                            "应用：${connection.appLabel.ifEmpty { "未知应用" }}\n" +
-                            "当前规则：$currentRule\n" +
-                            "节点链：$chain\n\n" +
-                            "选一个目标策略组，之后这个${if (host.isNotEmpty()) "域名" else "IP"}都走它（永久保存）。"
-                    )
-                    .setItems(targets.toTypedArray()) { _, which ->
-                        applyManualRule(connection, targets[which])
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+                // Custom view, not setMessage + setItems: AlertDialog
+                // shows the message instead of the item list, so the
+                // groups were invisible on device.
+                showChoiceDialog(
+                    title = "改分流规则",
+                    info = "$title:${connection.destinationPort}\n" +
+                        "应用：${connection.appLabel.ifEmpty { "未知应用" }}\n" +
+                        "当前规则：$currentRule\n" +
+                        "节点链：$chain\n\n" +
+                        "选一个目标策略组，之后这个${if (host.isNotEmpty()) "域名" else "IP"}都走它（永久保存）。",
+                    items = targets,
+                    negativeText = "取消",
+                ) { which ->
+                    applyManualRule(connection, targets[which])
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -162,13 +168,14 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
                     return@launch
                 }
 
-                AlertDialog.Builder(this@ConnectionsActivity)
-                    .setTitle("手动规则（点一条删除）")
-                    .setItems(rules.toTypedArray()) { _, which ->
-                        confirmDeleteManualRule(rules[which])
-                    }
-                    .setNegativeButton("关闭", null)
-                    .show()
+                showChoiceDialog(
+                    title = "手动规则（点一条删除）",
+                    info = null,
+                    items = rules,
+                    negativeText = "关闭",
+                ) { which ->
+                    confirmDeleteManualRule(rules[which])
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -215,6 +222,59 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    // Info text on top, scrollable large-button list below; tapping
+    // an item dismisses and reports its index.
+    private fun showChoiceDialog(
+        title: String,
+        info: String?,
+        items: List<String>,
+        negativeText: String,
+        onPick: (Int) -> Unit,
+    ) {
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+
+        if (info != null) {
+            layout.addView(TextView(this).apply {
+                text = info
+                textSize = 15f
+                setPadding(0, 0, 0, dp(16))
+            })
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(negativeText, null)
+            .create()
+
+        items.forEachIndexed { index, item ->
+            layout.addView(Button(this).apply {
+                text = item
+                textSize = 16f
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                minHeight = dp(52)
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    dialog.dismiss()
+                    onPick(index)
+                }
+            })
+        }
+
+        dialog.show()
     }
 
     companion object {
