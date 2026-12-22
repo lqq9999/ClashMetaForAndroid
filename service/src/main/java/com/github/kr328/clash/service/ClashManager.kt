@@ -1,6 +1,9 @@
 package com.github.kr328.clash.service
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.os.Build
+import androidx.core.content.getSystemService
 import com.github.kr328.clash.common.log.Log
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.*
@@ -12,11 +15,19 @@ import com.github.kr328.clash.service.store.ServiceStore
 import com.github.kr328.clash.service.util.sendOverrideChanged
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.ReceiveChannel
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
 
 class ClashManager(private val context: Context) : IClashManager,
     CoroutineScope by CoroutineScope(Dispatchers.IO) {
     private val store = ServiceStore(context)
     private var logReceiver: ReceiveChannel<LogMessage>? = null
+
+    // Owning-app resolution caches for the connections page: the
+    // page polls every second, so owner lookups are cached by
+    // connection tuple and uid -> (package, label).
+    private val ownerUidCache = ConcurrentHashMap<String, Int>()
+    private val appInfoCache = ConcurrentHashMap<Int, Pair<String, String>>()
 
     override fun queryTunnelState(): TunnelState {
         return Clash.queryTunnelState()
@@ -55,6 +66,77 @@ class ClashManager(private val context: Context) : IClashManager,
             } else {
                 SelectionDao().removeSelected(current, group)
             }
+        }
+    }
+
+    override fun queryConnections(): ConnectionList {
+        val connections = Clash.queryConnections()
+
+        connections.forEach { resolveApp(it) }
+
+        return ConnectionList(connections)
+    }
+
+    override fun closeConnection(id: String): Boolean {
+        return Clash.closeConnection(id)
+    }
+
+    override fun closeConnectionsByHost(host: String, destinationIP: String): Int {
+        return Clash.closeConnectionsByHost(host, destinationIP)
+    }
+
+    // Fill appPackage/appLabel from the connection owner. The
+    // kernel metadata uid (find-process) wins; otherwise ask
+    // ConnectivityManager who owns the source socket. Any failure
+    // leaves the fields empty and the UI shows 未知应用.
+    private fun resolveApp(connection: ConnectionInfo) {
+        try {
+            var uid = connection.uid
+
+            if (uid <= 0 && Build.VERSION.SDK_INT >= 29) {
+                val key = "${connection.network}|${connection.sourceIP}:${connection.sourcePort}" +
+                    "|${connection.destinationIP}:${connection.destinationPort}"
+
+                uid = ownerUidCache[key] ?: run {
+                    if (ownerUidCache.size > 2000)
+                        ownerUidCache.clear()
+
+                    val protocol = if (connection.network == "udp") 17 else 6
+                    val source = InetSocketAddress(connection.sourceIP, connection.sourcePort)
+                    val target = InetSocketAddress(connection.destinationIP, connection.destinationPort)
+                    val connectivity = context.getSystemService<ConnectivityManager>()
+
+                    val resolved = runCatching {
+                        connectivity?.getConnectionOwnerUid(protocol, source, target) ?: -1
+                    }.getOrElse { -1 }
+
+                    ownerUidCache[key] = resolved
+                    resolved
+                }
+            }
+
+            if (uid <= 0)
+                return
+
+            val (packageName, label) = appInfoCache[uid] ?: run {
+                val pm = context.packageManager
+                val pkg = runCatching { pm.getPackagesForUid(uid)?.firstOrNull() }
+                    .getOrNull() ?: ""
+                val name = if (pkg.isEmpty()) {
+                    ""
+                } else {
+                    runCatching {
+                        pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString()
+                    }.getOrElse { pkg }
+                }
+
+                (pkg to name).also { appInfoCache[uid] = it }
+            }
+
+            connection.appPackage = packageName
+            connection.appLabel = label
+        } catch (e: Exception) {
+            // Unknown app; never fail the whole list for one row.
         }
     }
 

@@ -104,6 +104,25 @@ func patchSelector(selector, name C.c_string) C.int {
 	return 0
 }
 
+//export queryConnections
+func queryConnections() *C.char {
+	return marshalJson(tunnel.QueryConnections())
+}
+
+//export closeConnection
+func closeConnection(id C.c_string) C.int {
+	if tunnel.CloseConnection(C.GoString(id)) {
+		return 1
+	}
+
+	return 0
+}
+
+//export closeConnectionsByHost
+func closeConnectionsByHost(host, destinationIP C.c_string) C.int {
+	return C.int(tunnel.CloseConnectionsByHost(C.GoString(host), C.GoString(destinationIP)))
+}
+
 //export queryProviders
 func queryProviders() *C.char {
 	return marshalJson(tunnel.QueryProviders())

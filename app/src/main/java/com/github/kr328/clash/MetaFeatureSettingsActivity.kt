@@ -47,7 +47,18 @@ class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
                             if (design.requestResetConfirm()) {
                                 defer {
                                     withClash {
+                                        // Manual routing rules live in the
+                                        // persist override but are not part
+                                        // of these settings; keep them.
+                                        val manualRules = queryOverride(Clash.OverrideSlot.Persist)
+                                            .app.manualRules
                                         clearOverride(Clash.OverrideSlot.Persist)
+                                        if (!manualRules.isNullOrEmpty()) {
+                                            val restored =
+                                                com.github.kr328.clash.core.model.ConfigurationOverride()
+                                            restored.app.manualRules = manualRules
+                                            patchOverride(Clash.OverrideSlot.Persist, restored)
+                                        }
                                     }
                                 }
                                 finish()

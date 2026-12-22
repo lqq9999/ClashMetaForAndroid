@@ -147,6 +147,21 @@ object Clash {
         return Bridge.nativePatchSelector(selector, name)
     }
 
+    fun queryConnections(): List<ConnectionInfo> {
+        val json = Bridge.nativeQueryConnections()
+
+        return ConfigurationOverrideJson
+            .decodeFromString(ListSerializer(ConnectionInfo.serializer()), json)
+    }
+
+    fun closeConnection(id: String): Boolean {
+        return Bridge.nativeCloseConnection(id)
+    }
+
+    fun closeConnectionsByHost(host: String, destinationIP: String): Int {
+        return Bridge.nativeCloseConnectionsByHost(host, destinationIP)
+    }
+
     fun fetchAndValid(
         path: File,
         url: String,

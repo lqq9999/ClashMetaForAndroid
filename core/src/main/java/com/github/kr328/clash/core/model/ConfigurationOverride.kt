@@ -140,7 +140,14 @@ data class ConfigurationOverride(
     @Serializable
     data class App(
         @SerialName("append-system-dns")
-        var appendSystemDns: Boolean? = null
+        var appendSystemDns: Boolean? = null,
+
+        // Manual routing rules created from the live-connections
+        // page. Stored in the persist override so they survive
+        // restarts and profile switches; the Go config processor
+        // prepends them to the profile rules on every load.
+        @SerialName("manual-rules")
+        var manualRules: List<String>? = null
     )
 
     @Serializable

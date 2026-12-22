@@ -19,6 +19,7 @@ import (
 var processors = []processor{
 	patchExternalController, // must before patchOverride, so we only apply ExternalController in Override settings
 	patchOverride,
+	patchManualRules,
 	patchGeneral,
 	patchProfile,
 	patchDns,
@@ -36,6 +37,82 @@ func patchOverride(cfg *config.RawConfig, _ string) error {
 	}
 	if err := json.NewDecoder(strings.NewReader(ReadOverride(OverrideSlotSession))).Decode(cfg); err != nil {
 		log.Warnln("Apply session override: %s", err.Error())
+	}
+
+	return nil
+}
+
+// Manual routing rules created from the live-connections page are
+// stored in the persist override under
+// clash-for-android.manual-rules (a list of rule strings). They are
+// prepended to the profile rules so they match first, survive app
+// restarts and profile switches, and take effect through the
+// existing override-changed reload. A rule whose target group does
+// not exist in the current profile is skipped (logged), never an
+// error, so switching profiles cannot break loading.
+type manualRulesOverride struct {
+	ClashForAndroid struct {
+		ManualRules []string `json:"manual-rules"`
+	} `json:"clash-for-android"`
+}
+
+func manualRuleTarget(rule string) string {
+	parts := strings.Split(rule, ",")
+	if len(parts) < 3 {
+		return ""
+	}
+
+	target := strings.TrimSpace(parts[len(parts)-1])
+	if target == "no-resolve" && len(parts) >= 4 {
+		target = strings.TrimSpace(parts[len(parts)-2])
+	}
+
+	return target
+}
+
+func patchManualRules(cfg *config.RawConfig, _ string) error {
+	var rules []string
+	for _, slot := range []OverrideSlot{OverrideSlotPersist, OverrideSlotSession} {
+		var parsed manualRulesOverride
+		if err := json.NewDecoder(strings.NewReader(ReadOverride(slot))).Decode(&parsed); err != nil {
+			continue
+		}
+		rules = append(rules, parsed.ClashForAndroid.ManualRules...)
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+
+	targets := map[string]struct{}{
+		"DIRECT": {}, "REJECT": {}, "REJECT-DROP": {}, "PASS": {},
+		"COMPATIBLE": {}, "GLOBAL": {},
+	}
+	for _, group := range cfg.ProxyGroup {
+		if name, ok := group["name"].(string); ok {
+			targets[name] = struct{}{}
+		}
+	}
+	for _, proxy := range cfg.Proxy {
+		if name, ok := proxy["name"].(string); ok {
+			targets[name] = struct{}{}
+		}
+	}
+
+	applied := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		rule = strings.TrimSpace(rule)
+		if rule == "" {
+			continue
+		}
+		if _, ok := targets[manualRuleTarget(rule)]; !ok {
+			log.Warnln("Manual rule skipped, target not in profile: %s", rule)
+			continue
+		}
+		applied = append(applied, rule)
+	}
+
+	if len(applied) > 0 {
+		cfg.Rule = append(applied, cfg.Rule...)
 	}
 
 	return nil

@@ -28,6 +28,7 @@ import java.util.zip.ZipOutputStream
  * Backup zip layout:
  *   manifest.json
  *   files/imported/...   files/pending/...
+ *   files/clash/override.json   (persist override incl. manual rules)
  *   databases/profiles{,-wal,-shm}
  *   shared_prefs/<name>.xml   (webdav_password stripped from ui.xml)
  *
@@ -184,6 +185,12 @@ object BackupManager {
             addDirectory(zip, File(context.filesDir, "imported"), "files/imported")
             addDirectory(zip, File(context.filesDir, "pending"), "files/pending")
 
+            // Persist override holds the manual routing rules from
+            // the live-connections page; back it up so a restore
+            // does not lose them.
+            val overrideFile = File(context.filesDir, "clash/override.json")
+            if (overrideFile.isFile) addFile(zip, overrideFile, "files/clash/override.json")
+
             val databases = File(dataDir, "databases")
             for (suffix in listOf("", "-wal", "-shm")) {
                 val db = File(databases, "profiles$suffix")
@@ -265,6 +272,14 @@ object BackupManager {
             File(staging, "shared_prefs") to File(dataDir, "shared_prefs"),
         )
 
+        // Manual routing rules live in the persist override file.
+        // Backups made before it was included have no such entry;
+        // restoring one of those keeps the current rules instead
+        // of clearing them.
+        val overrideSource = File(staging, "files/clash/override.json")
+        val overrideLive = File(context.filesDir, "clash/override.json")
+        val overrideAside = File(rollback, "override.json-clash")
+
         var replaced = false
         try {
             // Move live data aside first so a failure can roll back.
@@ -277,6 +292,12 @@ object BackupManager {
                     }
                 }
             }
+            if (overrideSource.isFile && overrideLive.exists()) {
+                if (!overrideLive.renameTo(overrideAside)) {
+                    overrideLive.copyTo(overrideAside, overwrite = true)
+                    overrideLive.delete()
+                }
+            }
             for ((source, live) in targets) {
                 if (source.exists()) {
                     live.parentFile?.mkdirs()
@@ -287,6 +308,12 @@ object BackupManager {
                     // Backup has no such part: start empty rather
                     // than keeping stale files mixed in.
                     live.mkdirs()
+                }
+            }
+            if (overrideSource.isFile) {
+                overrideLive.parentFile?.mkdirs()
+                if (!overrideSource.renameTo(overrideLive)) {
+                    overrideSource.copyTo(overrideLive, overwrite = true)
                 }
             }
             replaced = true
@@ -313,6 +340,12 @@ object BackupManager {
                         if (!aside.renameTo(live)) {
                             aside.copyRecursively(live, overwrite = true)
                         }
+                    }
+                }
+                if (overrideAside.exists()) {
+                    overrideLive.delete()
+                    if (!overrideAside.renameTo(overrideLive)) {
+                        overrideAside.copyTo(overrideLive, overwrite = true)
                     }
                 }
             }

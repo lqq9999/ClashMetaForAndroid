@@ -40,6 +40,9 @@ object Bridge {
     )
     external fun nativeHealthCheckAll()
     external fun nativePatchSelector(selector: String, name: String): Boolean
+    external fun nativeQueryConnections(): String
+    external fun nativeCloseConnection(id: String): Boolean
+    external fun nativeCloseConnectionsByHost(host: String, destinationIP: String): Int
     external fun nativeFetchAndValid(
         completable: FetchCallback,
         path: String,

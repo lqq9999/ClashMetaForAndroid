@@ -15,6 +15,10 @@ interface IClashManager {
 
     fun patchSelector(group: String, name: String): Boolean
 
+    fun queryConnections(): ConnectionList
+    fun closeConnection(id: String): Boolean
+    fun closeConnectionsByHost(host: String, destinationIP: String): Int
+
     suspend fun healthCheck(group: String, url: String, timeoutMs: Int)
     suspend fun healthCheckProxy(name: String, url: String, timeoutMs: Int)
     suspend fun updateProvider(type: Provider.Type, name: String)
