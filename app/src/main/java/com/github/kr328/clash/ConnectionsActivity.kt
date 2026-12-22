@@ -15,6 +15,7 @@ import kotlinx.coroutines.selects.select
 // while visible; tapping a connection lets the user pin its host
 // (or IP) to a chosen group with a permanent manual rule stored
 // in the persist override, applied on every config load.
+// (v16 build trigger after Actions re-enable; no behavior change.)
 class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
     override suspend fun main() {
         val design = ConnectionsDesign(this)
