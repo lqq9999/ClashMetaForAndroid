@@ -73,7 +73,7 @@ class ProxyPageAdapter(
         if (updatedInPlace)
             return
 
-        val states = withContext(Dispatchers.Default) {
+        val newStates = withContext(Dispatchers.Default) {
             proxies.map {
                 val link = if (it.isGroup) links[it.name] else null
 
@@ -84,8 +84,33 @@ class ProxyPageAdapter(
         withContext(Dispatchers.Main) {
             adapters[position].apply {
                 this.selectable = selectable
-                this.swapDataSet(this::states, states, false)
+                this.states = newStates
+
+                // The roster changed (hide-timeout toggled, sorting
+                // reordered, a node dropped out mid-test, ...).
+                // swapDataSet's whole-range remove/insert left the
+                // page already on screen showing the old cards
+                // until the proxy page was re-entered -- the same
+                // class of bug as the layout switch not applying
+                // (see applyLayout). A full data-set change plus
+                // a forced relayout of the bound page applies the
+                // new roster immediately. This path is not the
+                // 500ms test polling fast path above, and the item
+                // animator is off, so it does not reintroduce the
+                // flashing while testing.
+                notifyDataSetChanged()
             }
+
+            boundPages.removeAll { it.get() == null }
+
+            boundPages.mapNotNull { it.get() }
+                .filter { it.position == position }
+                .forEach { recyclerView ->
+                    (recyclerView.layoutManager as? GridLayoutManager)
+                        ?.spanSizeLookup?.invalidateSpanIndexCache()
+
+                    recyclerView.requestLayout()
+                }
 
             requestRedrawVisible()
         }

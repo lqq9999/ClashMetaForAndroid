@@ -11,7 +11,10 @@ import com.github.kr328.clash.design.ProfilesDesign
 import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.service.model.Profile
 import com.github.kr328.clash.util.withProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -21,6 +24,15 @@ import java.util.concurrent.TimeUnit
 import com.github.kr328.clash.design.R
 
 class ProfilesActivity : BaseActivity<ProfilesDesign>() {
+    // Profiles an "update all" tap is still waiting on. update()
+    // only schedules the download in the worker service and
+    // returns at once, so the refresh icon must keep spinning
+    // until the worker reports each profile completed/failed --
+    // stopping when update() returns (the old behaviour) cleared
+    // the animation within milliseconds, before it could be seen.
+    private val pendingUpdateAll = mutableSetOf<UUID>()
+    private var updateAllTimeout: Job? = null
+
     override suspend fun main() {
         val design = ProfilesDesign(this)
 
@@ -42,20 +54,53 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                     when (it) {
                         ProfilesDesign.Request.Create ->
                             startActivity(NewProfileActivity::class.intent)
-                        ProfilesDesign.Request.UpdateAll ->
-                            withProfile {
-                                try {
-                                    queryAll().forEach { p ->
-                                        if (p.imported && p.type != Profile.Type.File)
-                                            update(p.uuid)
+                        ProfilesDesign.Request.UpdateAll -> {
+                            try {
+                                val targets = withProfile {
+                                    queryAll().filter {
+                                        it.imported && it.type != Profile.Type.File
                                     }
                                 }
-                                finally {
-                                    withContext(Dispatchers.Main) {
-                                        design.finishUpdateAll();
+
+                                if (targets.isEmpty()) {
+                                    design.finishUpdateAll()
+                                } else {
+                                    // Record who we are waiting on
+                                    // before scheduling, so a fast
+                                    // worker cannot report back
+                                    // before it is on the list. The
+                                    // icon stops in
+                                    // onUpdateAllProfileFinished once
+                                    // every target has reported.
+                                    pendingUpdateAll.clear()
+                                    pendingUpdateAll.addAll(targets.map { it.uuid })
+
+                                    withProfile {
+                                        targets.forEach { update(it.uuid) }
+                                    }
+
+                                    // Safety net: if a completion
+                                    // broadcast is ever missed (worker
+                                    // killed, profile deleted mid-
+                                    // update), do not spin forever.
+                                    updateAllTimeout?.cancel()
+                                    updateAllTimeout = launch {
+                                        delay(TimeUnit.MINUTES.toMillis(2))
+
+                                        if (pendingUpdateAll.isNotEmpty()) {
+                                            pendingUpdateAll.clear()
+                                            design.finishUpdateAll()
+                                        }
                                     }
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                pendingUpdateAll.clear()
+                                updateAllTimeout?.cancel()
+                                design.finishUpdateAll()
                             }
+                        }
                         is ProfilesDesign.Request.Update ->
                             withProfile { update(it.profile.uuid) }
                         is ProfilesDesign.Request.Delete ->
@@ -96,7 +141,28 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         }
     }
 
+    // One profile from an "update all" round reported back (success
+    // or failure both count: the round is over either way). Stop
+    // the refresh icon once none are left.
+    private fun onUpdateAllProfileFinished(uuid: UUID?) {
+        if (uuid == null)
+            return
+
+        if (pendingUpdateAll.remove(uuid) && pendingUpdateAll.isEmpty()) {
+            updateAllTimeout?.cancel()
+            updateAllTimeout = null
+
+            launch {
+                withContext(Dispatchers.Main) {
+                    design?.finishUpdateAll()
+                }
+            }
+        }
+    }
+
     override fun onProfileUpdateCompleted(uuid: UUID?) {
+        onUpdateAllProfileFinished(uuid)
+
         if(uuid == null)
             return;
         launch {
@@ -111,6 +177,8 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
         }
     }
     override fun onProfileUpdateFailed(uuid: UUID?, reason: String?) {
+        onUpdateAllProfileFinished(uuid)
+
         if(uuid == null)
             return;
         launch {

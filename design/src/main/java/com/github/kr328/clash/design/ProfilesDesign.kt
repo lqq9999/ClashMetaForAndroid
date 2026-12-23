@@ -167,6 +167,11 @@ class ProfilesDesign(context: Context) : Design<ProfilesDesign.Request>(context)
     }
 
     fun requestUpdateAll() {
+        // Already updating: ignore repeat taps instead of queueing
+        // another round of profile updates.
+        if (allUpdating)
+            return
+
         allUpdating = true;
         changeUpdateAllButtonStatus()
         requests.trySend(Request.UpdateAll)
