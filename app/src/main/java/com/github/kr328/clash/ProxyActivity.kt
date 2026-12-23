@@ -1,14 +1,22 @@
 package com.github.kr328.clash
 
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.Proxy
 import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.model.ProxyState
+import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.design.store.UiStore
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -341,9 +349,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // node they cannot even see: switch to
                                 // the fastest live proxy instead. Only
                                 // while hiding is on (visible dead
-                                // nodes are the user's to judge), never
-                                // for the 回家 group (its nodes are
-                                // never hidden), and not mid-test (the
+                                // nodes are the user's to judge) and
+                                // not mid-test (the
                                 // final reload after the test handles
                                 // it with fresh results). url-test /
                                 // fallback groups have their own
@@ -354,7 +361,6 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 val nowDeadAndHidden =
                                     group.type == "Selector" &&
                                         uiStore.proxyHideTimeout &&
-                                        !groupName.contains("回家") &&
                                         !keepUrlTesting &&
                                         nowProxy != null &&
                                         !nowProxy.keepsPosition() &&
@@ -407,12 +413,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // proxies, including the one in use and
                                 // the pinned one. Sub-groups are never
                                 // hidden: their delay means something
-                                // else. The 回家 group never hides
-                                // anything: its nodes stay visible
-                                // whether alive or dead.
-                                val visible = if (uiStore.proxyHideTimeout &&
-                                    !groupName.contains("回家")
-                                ) {
+                                // else. (The 回家 group used to be
+                                // exempt; the user dropped that on
+                                // 2026-12-23, so its dead nodes hide
+                                // and reappear like any other group.)
+                                val visible = if (uiStore.proxyHideTimeout) {
                                     mergedProxies.filter { proxy ->
                                         // Nested groups and built-ins
                                         // (REJECT always "times out")
@@ -621,6 +626,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 }
                             }
                         }
+                        is ProxyDesign.Request.SetDialerProxy -> {
+                            chooseDialerProxy(design, it.name)
+                        }
                         is ProxyDesign.Request.PatchMode -> {
                             design.showModeSwitchTips()
 
@@ -637,6 +645,178 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             }
         }
     }
+    // Long-pressed a proxy card: offer every group that does not
+    // (transitively) contain the proxy itself as its chain front
+    // group. Membership comes from the live kernel, so provider
+    // members are accounted for here; the Go processor re-checks
+    // on every config load.
+    private fun chooseDialerProxy(design: ProxyDesign, node: String) {
+        launch {
+            try {
+                val groupNames = withClash { queryProxyGroupNames(false) }
+                val groupSet = groupNames.toSet()
+                val members = mutableMapOf<String, List<String>>()
+                val nowByGroup = mutableMapOf<String, String>()
+
+                for (groupName in groupNames) {
+                    val group = withClash {
+                        queryProxyGroup(groupName, ProxySort.Default)
+                    }
+                    members[groupName] = group.proxies.map { it.name }
+                    nowByGroup[groupName] = group.now
+                }
+
+                fun contains(group: String, visited: MutableSet<String>): Boolean {
+                    if (!visited.add(group))
+                        return false
+
+                    return members[group].orEmpty().any { member ->
+                        member == node ||
+                            (member in groupSet && contains(member, visited))
+                    }
+                }
+
+                val current = withClash {
+                    queryOverride(Clash.OverrideSlot.Persist)
+                        .app.dialerProxies?.get(node)
+                }
+                val candidates = groupNames.filter {
+                    it != node && !contains(it, mutableSetOf())
+                }
+
+                val items = mutableListOf<String>()
+                items += if (current.isNullOrEmpty()) {
+                    "不使用前置（当前）"
+                } else {
+                    "不使用前置（取消当前：$current）"
+                }
+                candidates.forEach { groupName ->
+                    val mark = if (groupName == current) "✓ " else ""
+                    val now = nowByGroup[groupName].orEmpty()
+                    items += if (now.isEmpty()) {
+                        "$mark$groupName"
+                    } else {
+                        "$mark$groupName（当前：$now）"
+                    }
+                }
+
+                showChoiceDialog(
+                    title = "链式代理",
+                    info = "节点：$node\n" +
+                        "选一个前置策略组，这个节点会套着它出去，设置永久保存、切订阅保留。",
+                    items = items,
+                    negativeText = "取消",
+                ) { which ->
+                    applyDialerProxy(
+                        design,
+                        node,
+                        if (which == 0) null else candidates[which - 1],
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                design.showToast(
+                    "读取策略组失败：${e.javaClass.simpleName}: ${e.message}",
+                    ToastDuration.Long,
+                )
+            }
+        }
+    }
+
+    private fun applyDialerProxy(design: ProxyDesign, node: String, front: String?) {
+        launch {
+            try {
+                withClash {
+                    val override = queryOverride(Clash.OverrideSlot.Persist)
+                    val map = (override.app.dialerProxies ?: emptyMap())
+                        .toMutableMap()
+                    if (front == null) {
+                        map.remove(node)
+                    } else {
+                        map[node] = front
+                    }
+                    override.app.dialerProxies = map.ifEmpty { null }
+                    patchOverride(Clash.OverrideSlot.Persist, override)
+                }
+
+                // patchOverride broadcasts override-changed and the
+                // service reloads the config; give it a beat, then
+                // refresh the cards so the ⛓ marker updates.
+                delay(800)
+                design.requests.trySend(ProxyDesign.Request.ReloadAll)
+                design.showToast(
+                    if (front == null) {
+                        "已取消 $node 的前置（配置已重载）"
+                    } else {
+                        "已设置 $node ⛓ $front（配置已重载）"
+                    },
+                    ToastDuration.Short,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                design.showToast(
+                    "保存前置失败：${e.javaClass.simpleName}: ${e.message}",
+                    ToastDuration.Long,
+                )
+            }
+        }
+    }
+
+    // Info text on top, scrollable large-button list below (same
+    // shape as the live-connections target picker).
+    private fun showChoiceDialog(
+        title: String,
+        info: String?,
+        items: List<String>,
+        negativeText: String,
+        onPick: (Int) -> Unit,
+    ) {
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+
+        if (info != null) {
+            layout.addView(TextView(this).apply {
+                text = info
+                textSize = 15f
+                setPadding(0, 0, 0, dp(16))
+            })
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton(negativeText, null)
+            .create()
+
+        items.forEachIndexed { index, item ->
+            layout.addView(Button(this).apply {
+                text = item
+                textSize = 16f
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                minHeight = dp(52)
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    dialog.dismiss()
+                    onPick(index)
+                }
+            })
+        }
+
+        dialog.show()
+    }
+
 }
 
 /**

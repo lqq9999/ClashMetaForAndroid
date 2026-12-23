@@ -36,6 +36,9 @@ type Proxy struct {
 	// shares one result across every group it appears in; the UI
 	// uses this to avoid re-testing nodes that are still fresh.
 	LastTestAt int64 `json:"lastTestAt"`
+	// DialerProxy is the effective chain front group reported by
+	// the kernel ("" when none), shown as a marker on the card.
+	DialerProxy string `json:"dialerProxy"`
 }
 
 type ProxyGroup struct {
@@ -221,14 +224,15 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 		_, isGroup := p.Adapter().(outboundgroup.ProxyGroup)
 
 		result = append(result, &Proxy{
-			Name:       name,
-			Title:      strings.TrimSpace(title),
-			Subtitle:   strings.TrimSpace(subtitle),
-			Type:       p.Type().String(),
-			Delay:      delay,
-			Tested:     tested,
-			IsGroup:    isGroup,
-			LastTestAt: lastTestAt,
+			Name:        name,
+			Title:       strings.TrimSpace(title),
+			Subtitle:    strings.TrimSpace(subtitle),
+			Type:        p.Type().String(),
+			Delay:       delay,
+			Tested:      tested,
+			IsGroup:     isGroup,
+			LastTestAt:  lastTestAt,
+			DialerProxy: p.ProxyInfo().DialerProxy,
 		})
 	}
 	return result
@@ -258,14 +262,15 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 			_, isGroup := px.Adapter().(outboundgroup.ProxyGroup)
 
 			result = append(result, &Proxy{
-				Name:       name,
-				Title:      strings.TrimSpace(title),
-				Subtitle:   strings.TrimSpace(subtitle),
-				Type:       px.Type().String(),
-				Delay:      delay,
-				Tested:     tested,
-				IsGroup:    isGroup,
-				LastTestAt: lastTestAt,
+				Name:        name,
+				Title:       strings.TrimSpace(title),
+				Subtitle:    strings.TrimSpace(subtitle),
+				Type:        px.Type().String(),
+				Delay:       delay,
+				Tested:      tested,
+				IsGroup:     isGroup,
+				LastTestAt:  lastTestAt,
+				DialerProxy: px.ProxyInfo().DialerProxy,
 			})
 		}
 	}

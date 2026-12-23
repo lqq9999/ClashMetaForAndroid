@@ -65,7 +65,13 @@ class ProxyViewState(
             }
         } else {
             title = proxy.title
-            subtitle = proxy.subtitle
+            // Chain front group marker first, so it stays visible
+            // even when the subtitle is truncated on narrow cards.
+            subtitle = if (proxy.dialerProxy.isNotEmpty()) {
+                "⛓${proxy.dialerProxy} · ${proxy.subtitle}"
+            } else {
+                proxy.subtitle
+            }
         }
 
         if (delay != proxy.delay || delayType != proxy.type ||

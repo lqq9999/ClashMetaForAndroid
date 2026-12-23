@@ -147,7 +147,37 @@ data class ConfigurationOverride(
         // restarts and profile switches; the Go config processor
         // prepends them to the profile rules on every load.
         @SerialName("manual-rules")
-        var manualRules: List<String>? = null
+        var manualRules: List<String>? = null,
+
+        // Chain proxy: proxy name -> front group name, set by
+        // long-pressing a proxy card. The Go config processor
+        // injects dialer-proxy for these on every load (including
+        // provider proxies via override-expr), skipping entries
+        // whose proxy/group is absent from the current profile.
+        @SerialName("dialer-proxies")
+        var dialerProxies: Map<String, String>? = null,
+
+        // Built-in Tailscale outbound settings (Settings ->
+        // Tailscale). The auth key is a credential: WebDAV backup
+        // strips it from the backup zip and restores the local
+        // value, like the WebDAV password.
+        @SerialName("tailscale")
+        var tailscale: Tailscale? = null
+    )
+
+    @Serializable
+    data class Tailscale(
+        @SerialName("enable")
+        var enable: Boolean? = null,
+
+        @SerialName("hostname")
+        var hostname: String? = null,
+
+        @SerialName("auth-key")
+        var authKey: String? = null,
+
+        @SerialName("exit-node")
+        var exitNode: String? = null
     )
 
     @Serializable

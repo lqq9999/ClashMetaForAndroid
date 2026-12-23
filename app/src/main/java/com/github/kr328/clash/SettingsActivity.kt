@@ -26,6 +26,8 @@ class SettingsActivity : BaseActivity<SettingsDesign>() {
                             startActivity(OverrideSettingsActivity::class.intent)
                         SettingsDesign.Request.StartMetaFeature ->
                             startActivity(MetaFeatureSettingsActivity::class.intent)
+                        SettingsDesign.Request.StartTailscale ->
+                            startActivity(TailscaleActivity::class.intent)
                         SettingsDesign.Request.StartWebDavBackup ->
                             startActivity(WebDavBackupActivity::class.intent)
                     }

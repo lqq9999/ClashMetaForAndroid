@@ -10,6 +10,7 @@ class ProxyAdapter(
     private val config: ProxyViewConfig,
     private val clicked: (String) -> Unit,
     private val delayClicked: (String) -> Unit = {},
+    private val longClicked: (String) -> Unit = {},
 ) : RecyclerView.Adapter<ProxyAdapter.Holder>() {
     class Holder(val view: ProxyView) : RecyclerView.ViewHolder(view)
 
@@ -38,8 +39,23 @@ class ProxyAdapter(
                 }
             }
 
+            // Long-press a real proxy card to set its chain front
+            // group. Sub-groups and built-ins (DIRECT/REJECT/...)
+            // have no dialer-proxy to set, so they do not consume
+            // the long press.
+            setOnLongClickListener {
+                val proxy = current.proxy
+                if (proxy.isGroup || proxy.type in BUILT_IN_TYPES) {
+                    false
+                } else {
+                    longClicked(proxy.name)
+                    true
+                }
+            }
+
             isFocusable = selectable
             isClickable = true
+            isLongClickable = true
 
             current.update(true)
         }
@@ -47,5 +63,12 @@ class ProxyAdapter(
 
     override fun getItemCount(): Int {
         return states.size
+    }
+
+    companion object {
+        private val BUILT_IN_TYPES = setOf(
+            "Direct", "Reject", "RejectDrop", "Compatible",
+            "Pass", "PassRule", "Rematch", "Dns",
+        )
     }
 }

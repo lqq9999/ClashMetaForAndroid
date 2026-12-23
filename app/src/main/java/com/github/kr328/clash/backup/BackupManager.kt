@@ -28,7 +28,9 @@ import java.util.zip.ZipOutputStream
  * Backup zip layout:
  *   manifest.json
  *   files/imported/...   files/pending/...
- *   files/clash/override.json   (persist override incl. manual rules)
+ *   files/clash/override.json   (persist override incl. manual rules,
+ *                                chain-proxy and Tailscale settings;
+ *                                Tailscale auth key stripped)
  *   databases/profiles{,-wal,-shm}
  *   shared_prefs/<name>.xml   (webdav_password stripped from ui.xml)
  *
@@ -185,11 +187,20 @@ object BackupManager {
             addDirectory(zip, File(context.filesDir, "imported"), "files/imported")
             addDirectory(zip, File(context.filesDir, "pending"), "files/pending")
 
-            // Persist override holds the manual routing rules from
-            // the live-connections page; back it up so a restore
-            // does not lose them.
+            // Persist override holds the manual routing rules,
+            // chain-proxy settings and Tailscale settings; back it
+            // up so a restore does not lose them. The Tailscale
+            // auth key is a credential and is stripped, like the
+            // WebDAV password below.
             val overrideFile = File(context.filesDir, "clash/override.json")
-            if (overrideFile.isFile) addFile(zip, overrideFile, "files/clash/override.json")
+            if (overrideFile.isFile) {
+                val stripped = stripTailscaleAuthKey(
+                    overrideFile.readText(Charsets.UTF_8)
+                )
+                zip.putNextEntry(ZipEntry("files/clash/override.json"))
+                zip.write(stripped.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
 
             val databases = File(dataDir, "databases")
             for (suffix in listOf("", "-wal", "-shm")) {
@@ -229,6 +240,51 @@ object BackupManager {
         zip.putNextEntry(ZipEntry(entryName))
         file.inputStream().use { it.copyTo(zip) }
         zip.closeEntry()
+    }
+
+    /**
+     * Remove clash-for-android.tailscale.auth-key from override
+     * JSON. Throws on unparsable input rather than risk putting a
+     * credential into the backup zip.
+     */
+    private fun stripTailscaleAuthKey(json: String): String {
+        val root = try {
+            JSONObject(json)
+        } catch (e: Exception) {
+            throw IOException("override.json 解析失败，备份已中止以免泄露 Tailscale auth key")
+        }
+        root.optJSONObject("clash-for-android")
+            ?.optJSONObject("tailscale")
+            ?.remove("auth-key")
+        return root.toString()
+    }
+
+    private fun readTailscaleAuthKey(overrideFile: File): String {
+        if (!overrideFile.isFile) return ""
+        return try {
+            JSONObject(overrideFile.readText(Charsets.UTF_8))
+                .optJSONObject("clash-for-android")
+                ?.optJSONObject("tailscale")
+                ?.optString("auth-key")
+                .orEmpty()
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+    private fun injectTailscaleAuthKey(overrideFile: File, authKey: String) {
+        if (authKey.isEmpty() || !overrideFile.isFile) return
+        try {
+            val root = JSONObject(overrideFile.readText(Charsets.UTF_8))
+            val app = root.optJSONObject("clash-for-android")
+                ?: JSONObject().also { root.put("clash-for-android", it) }
+            val tailscale = app.optJSONObject("tailscale")
+                ?: JSONObject().also { app.put("tailscale", it) }
+            tailscale.put("auth-key", authKey)
+            overrideFile.writeText(root.toString(), Charsets.UTF_8)
+        } catch (e: Exception) {
+            // Non-fatal: the user can re-enter the key in settings.
+        }
     }
 
     private fun stripPrefsString(xml: String, key: String): String =
@@ -280,6 +336,10 @@ object BackupManager {
         val overrideLive = File(context.filesDir, "clash/override.json")
         val overrideAside = File(rollback, "override.json-clash")
 
+        // Backups never contain the Tailscale auth key; keep this
+        // device's key across the restore, like the WebDAV config.
+        val savedTailscaleAuthKey = readTailscaleAuthKey(overrideLive)
+
         var replaced = false
         try {
             // Move live data aside first so a failure can roll back.
@@ -315,6 +375,7 @@ object BackupManager {
                 if (!overrideSource.renameTo(overrideLive)) {
                     overrideSource.copyTo(overrideLive, overwrite = true)
                 }
+                injectTailscaleAuthKey(overrideLive, savedTailscaleAuthKey)
             }
             replaced = true
 

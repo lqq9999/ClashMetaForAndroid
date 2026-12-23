@@ -298,6 +298,7 @@
     <string name="hide_timeout">隐藏超时节点</string>
     <string name="auto_sort_by_delay">测完按延迟排序</string>
     <string name="auto_test_on_enter">进入代理页自动测速</string>
+    <string name="tailscale">Tailscale</string>
     <string name="webdav_backup">WebDAV 备份</string>
     <string name="connections">实时请求</string>
 </resources>

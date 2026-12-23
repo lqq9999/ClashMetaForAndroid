@@ -43,6 +43,10 @@ class ProxyDesign(
         data class UrlTest(val index: Int, val manual: Boolean = true) : Request()
         data class UrlTestProxy(val index: Int, val name: String) : Request()
 
+        // Long-pressed a real proxy card: choose its chain front
+        // group (dialer-proxy).
+        data class SetDialerProxy(val name: String) : Request()
+
         // A group page became the displayed one (initial page is
         // reported by the activity after layout; this covers switches).
         data class PageShown(val index: Int) : Request()
@@ -163,6 +167,9 @@ class ProxyDesign(
                             },
                             delayClicked = { name ->
                                 requests.trySend(Request.UrlTestProxy(index, name))
+                            },
+                            longClicked = { name ->
+                                requests.trySend(Request.SetDialerProxy(name))
                             }
                         )
                     }

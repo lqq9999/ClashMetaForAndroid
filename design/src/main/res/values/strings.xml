@@ -389,6 +389,7 @@
     <string name="hide_timeout">Hide Timed Out</string>
     <string name="auto_sort_by_delay">Sort by Delay After Test</string>
     <string name="auto_test_on_enter">Auto Test on Enter</string>
+    <string name="tailscale">Tailscale</string>
     <string name="webdav_backup">WebDAV Backup</string>
     <string name="connections">Live Connections</string>
 </resources>

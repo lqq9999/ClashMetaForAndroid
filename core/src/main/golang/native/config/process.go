@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/dlclark/regexp2"
@@ -19,7 +20,11 @@ import (
 var processors = []processor{
 	patchExternalController, // must before patchOverride, so we only apply ExternalController in Override settings
 	patchOverride,
+	// Tailscale before manual rules: both prepend rules, so the
+	// manual rules (explicit user choice) end up first.
+	patchTailscale,
 	patchManualRules,
+	patchDialerProxies,
 	patchGeneral,
 	patchProfile,
 	patchDns,
@@ -116,6 +121,267 @@ func patchManualRules(cfg *config.RawConfig, _ string) error {
 	}
 
 	return nil
+}
+
+// Chain-proxy (dialer-proxies) and Tailscale settings live in the
+// persist override under clash-for-android, next to manual-rules,
+// so they survive restarts/profile switches and ride along in the
+// WebDAV backup (the Tailscale auth key is stripped from backups
+// by the backup code, like the WebDAV password).
+type cfaOverride struct {
+	ClashForAndroid struct {
+		DialerProxies map[string]string `json:"dialer-proxies"`
+		Tailscale     *struct {
+			Enable   bool   `json:"enable"`
+			Hostname string `json:"hostname"`
+			AuthKey  string `json:"auth-key"`
+			ExitNode string `json:"exit-node"`
+		} `json:"tailscale"`
+	} `json:"clash-for-android"`
+}
+
+func readCfaOverride() cfaOverride {
+	var parsed cfaOverride
+	_ = json.NewDecoder(strings.NewReader(ReadOverride(OverrideSlotPersist))).Decode(&parsed)
+	return parsed
+}
+
+// patchTailscale injects a built-in tailscale outbound (tsnet,
+// compiled in via the with_gvisor tag) plus rules sending the
+// tailnet CGNAT range and ts.net names to it, so the phone can
+// reach tailnet devices (e.g. a NAS on 100.x) without a second
+// VPN app. Runs before patchManualRules, whose prepend then puts
+// manual rules ahead of these. Disabled or no auth key: no-op.
+// An invalid auth key only fails when the outbound first dials,
+// never at config load.
+func patchTailscale(cfg *config.RawConfig, _ string) error {
+	ts := readCfaOverride().ClashForAndroid.Tailscale
+	if ts == nil || !ts.Enable || strings.TrimSpace(ts.AuthKey) == "" {
+		return nil
+	}
+
+	taken := map[string]struct{}{}
+	for _, proxy := range cfg.Proxy {
+		if name, ok := proxy["name"].(string); ok {
+			taken[name] = struct{}{}
+		}
+	}
+	for _, group := range cfg.ProxyGroup {
+		if name, ok := group["name"].(string); ok {
+			taken[name] = struct{}{}
+		}
+	}
+
+	name := "Tailscale"
+	for i := 1; ; i++ {
+		if _, ok := taken[name]; !ok {
+			break
+		}
+		if i == 1 {
+			name = "Tailscale-CMFA"
+		} else {
+			name = fmt.Sprintf("Tailscale-CMFA-%d", i)
+		}
+	}
+
+	hostname := strings.TrimSpace(ts.Hostname)
+	if hostname == "" {
+		hostname = "cmfa-android"
+	}
+
+	proxy := map[string]any{
+		"name":          name,
+		"type":          "tailscale",
+		"hostname":      hostname,
+		"auth-key":      strings.TrimSpace(ts.AuthKey),
+		"state-dir":     C.Path.Resolve("tailscale"),
+		"udp":           true,
+		"accept-routes": true,
+	}
+	if exitNode := strings.TrimSpace(ts.ExitNode); exitNode != "" {
+		proxy["exit-node"] = exitNode
+	}
+
+	cfg.Proxy = append(cfg.Proxy, proxy)
+	cfg.Rule = append([]string{
+		"IP-CIDR,100.64.0.0/10," + name + ",no-resolve",
+		"DOMAIN-SUFFIX,ts.net," + name,
+	}, cfg.Rule...)
+
+	log.Infoln("Tailscale outbound injected as %s", name)
+
+	return nil
+}
+
+// patchDialerProxies applies chain-proxy settings (proxy name ->
+// front group) set by long-pressing a proxy card. Proxies in the
+// profile's proxies: list get dialer-proxy injected directly;
+// provider proxies get a conditional override-expr appended to
+// every proxy-provider (only the provider actually containing a
+// proxy of that name matches). Every entry is re-validated
+// against the current profile: unknown front group, a front
+// group that (transitively) contains the proxy itself, or a
+// provider proxy whose front group draws members from providers
+// (membership cannot be verified here, so a loop cannot be ruled
+// out) are skipped with a log line, never an error, so switching
+// profiles cannot break loading. The kernel itself rejects a
+// dialer-proxy pointing at a missing name, hence the checks.
+func patchDialerProxies(cfg *config.RawConfig, _ string) error {
+	dialers := readCfaOverride().ClashForAndroid.DialerProxies
+	if len(dialers) == 0 {
+		return nil
+	}
+
+	proxiesByName := map[string]map[string]any{}
+	for _, proxy := range cfg.Proxy {
+		if name, ok := proxy["name"].(string); ok {
+			proxiesByName[name] = proxy
+		}
+	}
+
+	groupMembers := map[string][]string{}
+	groupUsesProvider := map[string]bool{}
+	for _, group := range cfg.ProxyGroup {
+		name, ok := group["name"].(string)
+		if !ok {
+			continue
+		}
+		// Register every group, even one with only use: members,
+		// so front-group existence checks see it.
+		if _, exists := groupMembers[name]; !exists {
+			groupMembers[name] = nil
+		}
+		if members, ok := group["proxies"].([]any); ok {
+			for _, member := range members {
+				if memberName, ok := member.(string); ok {
+					groupMembers[name] = append(groupMembers[name], memberName)
+				}
+			}
+		}
+		if use, ok := group["use"].([]any); ok && len(use) > 0 {
+			groupUsesProvider[name] = true
+		}
+	}
+
+	var groupContains func(group, target string, visited map[string]bool) bool
+	groupContains = func(group, target string, visited map[string]bool) bool {
+		if visited[group] {
+			return false
+		}
+		visited[group] = true
+		for _, member := range groupMembers[group] {
+			if member == target {
+				return true
+			}
+			if _, isGroup := groupMembers[member]; isGroup &&
+				groupContains(member, target, visited) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var groupUsesProviders func(group string, visited map[string]bool) bool
+	groupUsesProviders = func(group string, visited map[string]bool) bool {
+		if visited[group] {
+			return false
+		}
+		visited[group] = true
+		if groupUsesProvider[group] {
+			return true
+		}
+		for _, member := range groupMembers[group] {
+			if _, isGroup := groupMembers[member]; isGroup &&
+				groupUsesProviders(member, visited) {
+				return true
+			}
+		}
+		return false
+	}
+
+	nodes := make([]string, 0, len(dialers))
+	for node := range dialers {
+		nodes = append(nodes, node)
+	}
+	sort.Strings(nodes)
+
+	for _, node := range nodes {
+		front := strings.TrimSpace(dialers[node])
+		if front == "" || front == node {
+			continue
+		}
+
+		_, frontIsGroup := groupMembers[front]
+		_, frontIsProxy := proxiesByName[front]
+		if !frontIsGroup && !frontIsProxy {
+			log.Warnln("Chain proxy skipped, front %s not in profile: %s", front, node)
+			continue
+		}
+		if frontIsGroup && groupContains(front, node, map[string]bool{}) {
+			log.Warnln("Chain proxy skipped, front %s contains %s (loop)", front, node)
+			continue
+		}
+
+		if proxy, ok := proxiesByName[node]; ok {
+			proxy["dialer-proxy"] = front
+			continue
+		}
+
+		// Not in proxies: it must come from a proxy-provider.
+		if len(cfg.ProxyProvider) == 0 {
+			log.Warnln("Chain proxy skipped, proxy not in profile: %s", node)
+			continue
+		}
+		if frontIsGroup && groupUsesProviders(front, map[string]bool{}) {
+			log.Warnln("Chain proxy skipped, cannot verify provider members of %s for %s", front, node)
+			continue
+		}
+
+		expr := fmt.Sprintf(`(select(.name == %s) | ."dialer-proxy") = %s`,
+			quoteOverrideExpr(node), quoteOverrideExpr(front))
+		for providerName, provider := range cfg.ProxyProvider {
+			if !appendOverrideExpr(provider, expr) {
+				log.Warnln("Chain proxy: cannot append override-expr to provider %s", providerName)
+			}
+		}
+	}
+
+	return nil
+}
+
+func quoteOverrideExpr(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	value = strings.ReplaceAll(value, "\n", `\n`)
+	return `"` + value + `"`
+}
+
+func appendOverrideExpr(provider map[string]any, expr string) bool {
+	override, _ := provider["override"].(map[string]any)
+	if override == nil {
+		if _, exists := provider["override"]; exists {
+			return false
+		}
+		override = map[string]any{}
+		provider["override"] = override
+	}
+
+	switch existing := override["override-expr"].(type) {
+	case nil:
+		override["override-expr"] = []any{expr}
+	case []any:
+		override["override-expr"] = append(existing, expr)
+	case []string:
+		exprs := make([]any, 0, len(existing)+1)
+		for _, e := range existing {
+			exprs = append(exprs, e)
+		}
+		override["override-expr"] = append(exprs, expr)
+	default:
+		return false
+	}
+
+	return true
 }
 
 func patchExternalController(cfg *config.RawConfig, _ string) error {

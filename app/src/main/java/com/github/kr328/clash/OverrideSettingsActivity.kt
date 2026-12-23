@@ -43,16 +43,22 @@ class OverrideSettingsActivity : BaseActivity<OverrideSettingsDesign>() {
                             if (design.requestResetConfirm()) {
                                 defer {
                                     withClash {
-                                        // Manual routing rules live in the
-                                        // persist override but are not part
-                                        // of these settings; keep them.
-                                        val manualRules = queryOverride(Clash.OverrideSlot.Persist)
-                                            .app.manualRules
+                                        // Manual routing rules, chain-proxy
+                                        // settings and Tailscale settings
+                                        // live in the persist override but
+                                        // are not part of these settings;
+                                        // keep them.
+                                        val app = queryOverride(Clash.OverrideSlot.Persist).app
                                         clearOverride(Clash.OverrideSlot.Persist)
-                                        if (!manualRules.isNullOrEmpty()) {
+                                        if (!app.manualRules.isNullOrEmpty() ||
+                                            !app.dialerProxies.isNullOrEmpty() ||
+                                            app.tailscale != null
+                                        ) {
                                             val restored =
                                                 com.github.kr328.clash.core.model.ConfigurationOverride()
-                                            restored.app.manualRules = manualRules
+                                            restored.app.manualRules = app.manualRules
+                                            restored.app.dialerProxies = app.dialerProxies
+                                            restored.app.tailscale = app.tailscale
                                             patchOverride(Clash.OverrideSlot.Persist, restored)
                                         }
                                     }

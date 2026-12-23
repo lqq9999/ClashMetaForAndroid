@@ -183,6 +183,11 @@
             android:exported="false"
             android:label="@string/help" />
         <activity
+            android:name=".TailscaleActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/tailscale" />
+        <activity
             android:name=".WebDavBackupActivity"
             android:configChanges="uiMode"
             android:exported="false"
