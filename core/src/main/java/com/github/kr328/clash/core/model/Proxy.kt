@@ -19,9 +19,15 @@ data class Proxy(
     // kernel and shared across groups, so this tells whether the
     // displayed delay is still fresh no matter which group tested it.
     val lastTestAt: Long = 0,
-    // Effective dialer-proxy (chain front group) reported by the
-    // kernel, "" when none. Shown as a marker on the proxy card.
+    // Effective dialer-proxy (chain front group or single proxy)
+    // reported by the kernel, "" when none. Shown as a marker on
+    // the proxy card.
     val dialerProxy: String = "",
+    // Proxy-provider this proxy came from, "" for proxies: list
+    // entries and groups. Provider proxies cannot be a chain
+    // front (kernel dialer-proxy validation excludes them), so
+    // the chain picker keeps them out of the single-node list.
+    val providerName: String = "",
 ) : Parcelable {
     override fun writeToParcel(parcel: Parcel, flags: Int) {
         Parcelizer.encodeToParcel(serializer(), parcel, this)

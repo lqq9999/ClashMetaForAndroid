@@ -1,7 +1,10 @@
 package com.github.kr328.clash
 
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -645,11 +648,15 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             }
         }
     }
-    // Long-pressed a proxy card: offer every group that does not
-    // (transitively) contain the proxy itself as its chain front
-    // group. Membership comes from the live kernel, so provider
-    // members are accounted for here; the Go processor re-checks
-    // on every config load.
+    // Long-pressed a proxy card: offer a chain front, either a
+    // policy group or a single proxy. Membership and delays come
+    // from the live kernel, so provider members are accounted for
+    // here; the Go processor re-checks on every config load.
+    // Candidates whose chain would loop back to this proxy (group
+    // containing it, or a front whose own front chain returns to
+    // it) are excluded, as are provider proxies as single fronts:
+    // the kernel's dialer-proxy validation map excludes provider
+    // proxies, so pointing at one fails the whole config load.
     private fun chooseDialerProxy(design: ProxyDesign, node: String) {
         launch {
             try {
@@ -657,6 +664,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 val groupSet = groupNames.toSet()
                 val members = mutableMapOf<String, List<String>>()
                 val nowByGroup = mutableMapOf<String, String>()
+                val proxiesByName = mutableMapOf<String, Proxy>()
 
                 for (groupName in groupNames) {
                     val group = withClash {
@@ -664,60 +672,126 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     }
                     members[groupName] = group.proxies.map { it.name }
                     nowByGroup[groupName] = group.now
-                }
-
-                fun contains(group: String, visited: MutableSet<String>): Boolean {
-                    if (!visited.add(group))
-                        return false
-
-                    return members[group].orEmpty().any { member ->
-                        member == node ||
-                            (member in groupSet && contains(member, visited))
+                    group.proxies.forEach { proxy ->
+                        proxiesByName.getOrPut(proxy.name) { proxy }
                     }
                 }
 
-                val current = withClash {
+                val dialers = withClash {
                     queryOverride(Clash.OverrideSlot.Persist)
-                        .app.dialerProxies?.get(node)
+                        .app.dialerProxies ?: emptyMap()
                 }
-                val candidates = groupNames.filter {
-                    it != node && !contains(it, mutableSetOf())
+                val current = dialers[node]
+
+                // Effective front per name: what the kernel reports
+                // (covers dialer-proxy baked into the profile),
+                // overlaid with the saved chain settings.
+                val effectiveFront = mutableMapOf<String, String>()
+                proxiesByName.values.forEach { proxy ->
+                    if (proxy.dialerProxy.isNotEmpty())
+                        effectiveFront[proxy.name] = proxy.dialerProxy
+                }
+                effectiveFront.putAll(dialers)
+
+                // Would routing through [front] ever come back to
+                // [node]? Follows group membership and each
+                // member's own front chain.
+                fun reachesNode(front: String): Boolean {
+                    val visited = mutableSetOf<String>()
+                    val stack = mutableListOf(front)
+
+                    while (stack.isNotEmpty()) {
+                        val name = stack.removeAt(stack.lastIndex)
+                        if (name == node)
+                            return true
+                        if (!visited.add(name))
+                            continue
+                        effectiveFront[name]?.let { stack += it }
+                        members[name]?.let { stack += it }
+                    }
+
+                    return false
                 }
 
-                val items = mutableListOf<String>()
-                items += if (current.isNullOrEmpty()) {
-                    "不使用前置（当前）"
-                } else {
-                    "不使用前置（取消当前：$current）"
+                val groupCandidates = groupNames.filter {
+                    it != node && !reachesNode(it)
                 }
-                candidates.forEach { groupName ->
+
+                var providerExcluded = 0
+                val nodeCandidates = proxiesByName.values
+                    .filter { proxy ->
+                        when {
+                            proxy.name == node || proxy.isGroup ||
+                                proxy.name in groupSet ||
+                                proxy.keepsPosition() -> false
+                            proxy.providerName.isNotEmpty() -> {
+                                providerExcluded++
+                                false
+                            }
+                            else -> !reachesNode(proxy.name)
+                        }
+                    }
+                    .sortedWith(
+                        compareBy<Proxy> {
+                            when {
+                                it.tested && it.delay < 65535 -> 0
+                                !it.tested -> 1
+                                else -> 2
+                            }
+                        }.thenBy { it.delay }.thenBy { it.name }
+                    )
+
+                fun delayText(proxy: Proxy): String = when {
+                    !proxy.tested -> ""
+                    proxy.delay >= 65535 -> "（超时）"
+                    else -> "（${proxy.delay} ms）"
+                }
+
+                val groupItems = groupCandidates.map { groupName ->
                     val mark = if (groupName == current) "✓ " else ""
                     val now = nowByGroup[groupName].orEmpty()
-                    items += if (now.isEmpty()) {
+                    val label = if (now.isEmpty()) {
                         "$mark$groupName"
                     } else {
                         "$mark$groupName（当前：$now）"
                     }
+                    DialerChoice(label, groupName)
+                }
+                val nodeItems = nodeCandidates.map { proxy ->
+                    val mark = if (proxy.name == current) "✓ " else ""
+                    DialerChoice(
+                        "$mark${proxy.name}${delayText(proxy)}",
+                        proxy.name,
+                    )
                 }
 
-                showChoiceDialog(
-                    title = "链式代理",
-                    info = "节点：$node\n" +
-                        "选一个前置策略组，这个节点会套着它出去，设置永久保存、切订阅保留。",
-                    items = items,
-                    negativeText = "取消",
-                ) { which ->
-                    applyDialerProxy(
-                        design,
-                        node,
-                        if (which == 0) null else candidates[which - 1],
-                    )
+                val info = buildString {
+                    append("节点：$node\n")
+                    append("选一个前置策略组或单个节点，这个节点会套着它出去，")
+                    append("设置永久保存、切订阅保留。")
+                    if (providerExcluded > 0) {
+                        append("\n另有 $providerExcluded 个订阅源节点不能作前置")
+                        append("（内核限制），未列出；套策略组不受影响。")
+                    }
+                }
+
+                showDialerProxyDialog(
+                    info = info,
+                    noneLabel = if (current.isNullOrEmpty()) {
+                        "不使用前置（当前）"
+                    } else {
+                        "不使用前置（取消当前：$current）"
+                    },
+                    groupItems = groupItems,
+                    nodeItems = nodeItems,
+                ) { front ->
+                    applyDialerProxy(design, node, front)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 design.showToast(
-                    "读取策略组失败：${e.javaClass.simpleName}: ${e.message}",
+                    "读取前置候选失败：${e.javaClass.simpleName}: ${e.message}",
                     ToastDuration.Long,
                 )
             }
@@ -762,6 +836,128 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 )
             }
         }
+    }
+
+    private data class DialerChoice(val label: String, val front: String)
+
+    // Chain-front picker: info on top, a search box, then a
+    // scrollable large-button list -- "no front" first, policy
+    // groups, then single proxies (which can number in the
+    // hundreds, hence the search filter). Separate from
+    // showChoiceDialog so its other callers stay untouched.
+    private fun showDialerProxyDialog(
+        info: String,
+        noneLabel: String,
+        groupItems: List<DialerChoice>,
+        nodeItems: List<DialerChoice>,
+        onPick: (String?) -> Unit,
+    ) {
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+
+        layout.addView(TextView(this).apply {
+            text = info
+            textSize = 15f
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        val search = EditText(this).apply {
+            hint = "搜索策略组或节点"
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(12) }
+        }
+        layout.addView(search)
+
+        val listLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        layout.addView(listLayout)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("链式代理")
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton("取消", null)
+            .create()
+
+        fun choiceButton(label: String, front: String?) = Button(this).apply {
+            text = label
+            textSize = 16f
+            isAllCaps = false
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            minHeight = dp(52)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8) }
+            setOnClickListener {
+                dialog.dismiss()
+                onPick(front)
+            }
+        }
+
+        fun sectionHeader(text: String) = TextView(this).apply {
+            this.text = text
+            textSize = 14f
+            setPadding(dp(4), dp(8), 0, dp(8))
+        }
+
+        fun rebuild(query: String) {
+            listLayout.removeAllViews()
+
+            // "No front" stays reachable whatever the search says.
+            listLayout.addView(choiceButton(noneLabel, null))
+
+            val groups = groupItems.filter {
+                query.isEmpty() || it.front.contains(query, ignoreCase = true)
+            }
+            if (groups.isNotEmpty()) {
+                listLayout.addView(sectionHeader("策略组"))
+                groups.forEach {
+                    listLayout.addView(choiceButton(it.label, it.front))
+                }
+            }
+
+            val nodes = nodeItems.filter {
+                query.isEmpty() || it.front.contains(query, ignoreCase = true)
+            }
+            if (nodes.isNotEmpty()) {
+                listLayout.addView(sectionHeader("单个节点"))
+                nodes.forEach {
+                    listLayout.addView(choiceButton(it.label, it.front))
+                }
+            }
+
+            if (groups.isEmpty() && nodes.isEmpty()) {
+                listLayout.addView(sectionHeader("没有匹配的策略组或节点"))
+            }
+        }
+
+        rebuild("")
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?, start: Int, count: Int, after: Int,
+            ) = Unit
+
+            override fun onTextChanged(
+                s: CharSequence?, start: Int, before: Int, count: Int,
+            ) {
+                rebuild(s?.toString()?.trim().orEmpty())
+            }
+
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+
+        dialog.show()
     }
 
     // Info text on top, scrollable large-button list below (same

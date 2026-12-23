@@ -36,9 +36,17 @@ type Proxy struct {
 	// shares one result across every group it appears in; the UI
 	// uses this to avoid re-testing nodes that are still fresh.
 	LastTestAt int64 `json:"lastTestAt"`
-	// DialerProxy is the effective chain front group reported by
-	// the kernel ("" when none), shown as a marker on the card.
+	// DialerProxy is the effective chain front (group or single
+	// proxy) reported by the kernel ("" when none), shown as a
+	// marker on the card.
 	DialerProxy string `json:"dialerProxy"`
+	// ProviderName is the proxy-provider this proxy came from,
+	// "" for proxies: list entries and groups. Provider proxies
+	// cannot be a chain front (the kernel's dialer-proxy
+	// validation map excludes them, so pointing at one fails the
+	// whole config load); the UI uses this to keep them out of
+	// the single-node front candidates.
+	ProviderName string `json:"providerName"`
 }
 
 type ProxyGroup struct {
@@ -224,15 +232,16 @@ func convertProxies(proxies []C.Proxy, uiSubtitlePattern *regexp2.Regexp) []*Pro
 		_, isGroup := p.Adapter().(outboundgroup.ProxyGroup)
 
 		result = append(result, &Proxy{
-			Name:        name,
-			Title:       strings.TrimSpace(title),
-			Subtitle:    strings.TrimSpace(subtitle),
-			Type:        p.Type().String(),
-			Delay:       delay,
-			Tested:      tested,
-			IsGroup:     isGroup,
-			LastTestAt:  lastTestAt,
-			DialerProxy: p.ProxyInfo().DialerProxy,
+			Name:         name,
+			Title:        strings.TrimSpace(title),
+			Subtitle:     strings.TrimSpace(subtitle),
+			Type:         p.Type().String(),
+			Delay:        delay,
+			Tested:       tested,
+			IsGroup:      isGroup,
+			LastTestAt:   lastTestAt,
+			DialerProxy:  p.ProxyInfo().DialerProxy,
+			ProviderName: p.ProxyInfo().ProviderName,
 		})
 	}
 	return result
@@ -262,15 +271,16 @@ func collectProviders(providers []provider.ProxyProvider, uiSubtitlePattern *reg
 			_, isGroup := px.Adapter().(outboundgroup.ProxyGroup)
 
 			result = append(result, &Proxy{
-				Name:        name,
-				Title:       strings.TrimSpace(title),
-				Subtitle:    strings.TrimSpace(subtitle),
-				Type:        px.Type().String(),
-				Delay:       delay,
-				Tested:      tested,
-				IsGroup:     isGroup,
-				LastTestAt:  lastTestAt,
-				DialerProxy: px.ProxyInfo().DialerProxy,
+				Name:         name,
+				Title:        strings.TrimSpace(title),
+				Subtitle:     strings.TrimSpace(subtitle),
+				Type:         px.Type().String(),
+				Delay:        delay,
+				Tested:       tested,
+				IsGroup:      isGroup,
+				LastTestAt:   lastTestAt,
+				DialerProxy:  px.ProxyInfo().DialerProxy,
+				ProviderName: px.ProxyInfo().ProviderName,
 			})
 		}
 	}

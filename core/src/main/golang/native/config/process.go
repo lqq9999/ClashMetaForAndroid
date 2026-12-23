@@ -214,18 +214,25 @@ func patchTailscale(cfg *config.RawConfig, _ string) error {
 }
 
 // patchDialerProxies applies chain-proxy settings (proxy name ->
-// front group) set by long-pressing a proxy card. Proxies in the
-// profile's proxies: list get dialer-proxy injected directly;
-// provider proxies get a conditional override-expr appended to
-// every proxy-provider (only the provider actually containing a
-// proxy of that name matches). Every entry is re-validated
-// against the current profile: unknown front group, a front
-// group that (transitively) contains the proxy itself, or a
-// provider proxy whose front group draws members from providers
-// (membership cannot be verified here, so a loop cannot be ruled
-// out) are skipped with a log line, never an error, so switching
-// profiles cannot break loading. The kernel itself rejects a
-// dialer-proxy pointing at a missing name, hence the checks.
+// front group or single front proxy) set by long-pressing a proxy
+// card. Proxies in the profile's proxies: list get dialer-proxy
+// injected directly; provider proxies get a conditional
+// override-expr appended to every proxy-provider (only the
+// provider actually containing a proxy of that name matches).
+// Every entry is re-validated against the current profile:
+// unknown front, a front group that (transitively) contains the
+// proxy itself, a front chain that loops back to the proxy
+// (A -> B -> A, or A -> group -> B -> A), or a provider proxy
+// whose front group draws members from providers (membership
+// cannot be verified here, so a loop cannot be ruled out) are
+// skipped with a log line, never an error, so switching profiles
+// cannot break loading. The kernel itself rejects the whole
+// config when a dialer-proxy points at a name missing from its
+// proxies map (validateDialerProxies), and that map holds only
+// built-ins, proxies: list entries and groups -- never provider
+// proxies -- so a provider proxy can never be a front, hence the
+// existence check (the UI likewise excludes provider proxies
+// from the single-node candidates via ProxyInfo.ProviderName).
 func patchDialerProxies(cfg *config.RawConfig, _ string) error {
 	dialers := readCfaOverride().ClashForAndroid.DialerProxies
 	if len(dialers) == 0 {
@@ -299,6 +306,58 @@ func patchDialerProxies(cfg *config.RawConfig, _ string) error {
 		return false
 	}
 
+	// Effective chain graph for loop detection: dialer-proxy
+	// already present in the profile, overlaid with the override
+	// entries whose front exists in this profile. Following a
+	// front group expands to its known members, so a loop through
+	// a group member's own chain (A -> group -> B -> A) is caught
+	// too, not just direct A -> B -> A. The kernel only validates
+	// direct proxy -> dialer chains and fails the whole config on
+	// a cycle, so cyclic entries must be dropped here.
+	effectiveDialer := map[string]string{}
+	for name, proxy := range proxiesByName {
+		if front, ok := proxy["dialer-proxy"].(string); ok {
+			if front = strings.TrimSpace(front); front != "" {
+				effectiveDialer[name] = front
+			}
+		}
+	}
+	for node, front := range dialers {
+		front = strings.TrimSpace(front)
+		if front == "" || front == node {
+			continue
+		}
+		if _, isGroup := groupMembers[front]; isGroup {
+			effectiveDialer[node] = front
+		} else if _, isProxy := proxiesByName[front]; isProxy {
+			effectiveDialer[node] = front
+		}
+	}
+
+	chainLoops := func(node string) bool {
+		visited := map[string]bool{}
+		stack := []string{effectiveDialer[node]}
+		for len(stack) > 0 {
+			current := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if current == "" || visited[current] {
+				continue
+			}
+			if current == node {
+				return true
+			}
+			visited[current] = true
+			if next := effectiveDialer[current]; next != "" {
+				stack = append(stack, next)
+			}
+			// A front group routes through one of its members;
+			// any member whose chain returns to node is a loop
+			// waiting for that member to be selected.
+			stack = append(stack, groupMembers[current]...)
+		}
+		return false
+	}
+
 	nodes := make([]string, 0, len(dialers))
 	for node := range dialers {
 		nodes = append(nodes, node)
@@ -319,6 +378,10 @@ func patchDialerProxies(cfg *config.RawConfig, _ string) error {
 		}
 		if frontIsGroup && groupContains(front, node, map[string]bool{}) {
 			log.Warnln("Chain proxy skipped, front %s contains %s (loop)", front, node)
+			continue
+		}
+		if chainLoops(node) {
+			log.Warnln("Chain proxy skipped, front %s chain loops back to %s", front, node)
 			continue
 		}
 

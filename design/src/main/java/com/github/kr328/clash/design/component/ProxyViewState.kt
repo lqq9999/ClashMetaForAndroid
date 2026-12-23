@@ -65,7 +65,7 @@ class ProxyViewState(
             }
         } else {
             title = proxy.title
-            // Chain front group marker first, so it stays visible
+            // Chain front marker first, so it stays visible
             // even when the subtitle is truncated on narrow cards.
             subtitle = if (proxy.dialerProxy.isNotEmpty()) {
                 "⛓${proxy.dialerProxy} · ${proxy.subtitle}"

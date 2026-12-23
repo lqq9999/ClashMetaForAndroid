@@ -149,7 +149,7 @@ data class ConfigurationOverride(
         @SerialName("manual-rules")
         var manualRules: List<String>? = null,
 
-        // Chain proxy: proxy name -> front group name, set by
+        // Chain proxy: proxy name -> front group or single proxy name, set by
         // long-pressing a proxy card. The Go config processor
         // injects dialer-proxy for these on every load (including
         // provider proxies via override-expr), skipping entries
