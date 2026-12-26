@@ -56,13 +56,15 @@ class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
                                         clearOverride(Clash.OverrideSlot.Persist)
                                         if (!app.manualRules.isNullOrEmpty() ||
                                             !app.dialerProxies.isNullOrEmpty() ||
-                                            app.tailscale != null
+                                            app.tailscale != null ||
+                                            !app.pinnedProxies.isNullOrEmpty()
                                         ) {
                                             val restored =
                                                 com.github.kr328.clash.core.model.ConfigurationOverride()
                                             restored.app.manualRules = app.manualRules
                                             restored.app.dialerProxies = app.dialerProxies
                                             restored.app.tailscale = app.tailscale
+                                            restored.app.pinnedProxies = app.pinnedProxies
                                             patchOverride(Clash.OverrideSlot.Persist, restored)
                                         }
                                     }

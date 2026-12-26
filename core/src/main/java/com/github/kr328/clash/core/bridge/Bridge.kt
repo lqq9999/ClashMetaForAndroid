@@ -43,6 +43,9 @@ object Bridge {
     external fun nativeQueryConnections(): String
     external fun nativeCloseConnection(id: String): Boolean
     external fun nativeCloseConnectionsByHost(host: String, destinationIP: String): Int
+    external fun nativeStartSpeedTest(name: String, url: String, durationSec: Int): Boolean
+    external fun nativeQuerySpeedTest(): String
+    external fun nativeCancelSpeedTest(): Boolean
     external fun nativeFetchAndValid(
         completable: FetchCallback,
         path: String,

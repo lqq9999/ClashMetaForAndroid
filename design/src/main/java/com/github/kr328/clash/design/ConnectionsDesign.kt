@@ -28,6 +28,7 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
     sealed class Request {
         data class Click(val connection: ConnectionInfo) : Request()
         data class Disconnect(val connection: ConnectionInfo) : Request()
+        object DisconnectAll : Request()
         object ManualRules : Request()
     }
 
@@ -68,6 +69,10 @@ class ConnectionsDesign(context: Context) : Design<ConnectionsDesign.Request>(co
             setPadding(dp(20), 0, dp(12), 0)
 
             addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(Button(context).apply {
+                text = "断开全部"
+                setOnClickListener { requests.trySend(Request.DisconnectAll) }
+            })
             addView(Button(context).apply {
                 text = "手动规则"
                 setOnClickListener { requests.trySend(Request.ManualRules) }

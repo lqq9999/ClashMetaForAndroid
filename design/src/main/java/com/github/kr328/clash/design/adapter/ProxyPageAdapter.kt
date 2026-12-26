@@ -8,6 +8,7 @@ import com.github.kr328.clash.design.R
 import com.github.kr328.clash.design.component.ProxyPageFactory
 import com.github.kr328.clash.design.component.ProxyViewConfig
 import com.github.kr328.clash.design.component.ProxyViewState
+import com.github.kr328.clash.design.component.SpeedDisplay
 import com.github.kr328.clash.design.model.ProxyPageState
 import com.github.kr328.clash.design.model.ProxyState
 import com.github.kr328.clash.design.ui.Surface
@@ -39,7 +40,9 @@ class ProxyPageAdapter(
         selectable: Boolean,
         parent: ProxyState,
         links: Map<String, ProxyState>,
-        testingProxies: Set<String> = emptySet()
+        testingProxies: Set<String> = emptySet(),
+        speeds: Map<String, SpeedDisplay> = emptyMap(),
+        topPinnedNames: Set<String> = emptySet()
     ) {
         // Fast path: same proxies in the same order (the common case
         // for the 500ms progressive refreshes during a delay test,
@@ -60,6 +63,8 @@ class ProxyPageAdapter(
                 old.forEachIndexed { index, state ->
                     state.proxy = proxies[index]
                     state.testing = proxies[index].name in testingProxies
+                    state.speed = speeds[proxies[index].name] ?: SpeedDisplay()
+                    state.topPinned = proxies[index].name in topPinnedNames
                 }
 
                 requestRedrawVisible()
@@ -77,7 +82,10 @@ class ProxyPageAdapter(
             proxies.map {
                 val link = if (it.isGroup) links[it.name] else null
 
-                ProxyViewState(config, it, parent, link, it.name in testingProxies)
+                ProxyViewState(config, it, parent, link, it.name in testingProxies).apply {
+                    speed = speeds[it.name] ?: SpeedDisplay()
+                    topPinned = it.name in topPinnedNames
+                }
             }
         }
 
@@ -115,6 +123,12 @@ class ProxyPageAdapter(
             requestRedrawVisible()
         }
     }
+
+    // Displayed proxy names of one page, in order. Used to freeze
+    // the order while a delay test runs.
+    fun orderNames(position: Int): List<String> =
+        adapters.getOrNull(position)?.states?.map { it.proxy.name }
+            ?: emptyList()
 
     fun setProxyTesting(position: Int, name: String, testing: Boolean) {
         adapters[position].states.forEach {
@@ -161,8 +175,9 @@ class ProxyPageAdapter(
 
         val toolbarHeight = config.context.getPixels(R.dimen.toolbar_height)
         val tabHeight = config.context.getPixels(R.dimen.tab_layout_height)
+        val searchHeight = config.context.getPixels(R.dimen.proxy_search_bar_height)
 
-        holder.recyclerView.bindInsets(surface, toolbarHeight + tabHeight)
+        holder.recyclerView.bindInsets(surface, toolbarHeight + tabHeight + searchHeight)
         holder.recyclerView.addScrolledToBottomObserver { view, bottom ->
             val position = view.position
             val state = states[position]

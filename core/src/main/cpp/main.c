@@ -260,6 +260,34 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeCloseConnectionsByHost(JNIE
     return (jint) closeConnectionsByHost(_host, _destination_ip);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeStartSpeedTest(JNIEnv *env, jobject thiz,
+                                                                   jstring name, jstring url,
+                                                                   jint duration_sec) {
+    TRACE_METHOD();
+
+    scoped_string _name = get_string(name);
+    scoped_string _url = get_string(url);
+
+    return (jboolean) startSpeedTest(_name, _url, (int) duration_sec);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeQuerySpeedTest(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    scoped_string response = querySpeedTest();
+
+    return new_string(response);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeCancelSpeedTest(JNIEnv *env, jobject thiz) {
+    TRACE_METHOD();
+
+    return (jboolean) cancelSpeedTest();
+}
+
 JNIEXPORT void JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeLoad(JNIEnv *env, jobject thiz,
                                                           jobject completable, jstring path) {

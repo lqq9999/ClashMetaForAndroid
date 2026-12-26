@@ -85,6 +85,18 @@ class ClashManager(private val context: Context) : IClashManager,
         return Clash.closeConnectionsByHost(host, destinationIP)
     }
 
+    override fun startSpeedTest(name: String, url: String, durationSec: Int): Boolean {
+        return Clash.startSpeedTest(name, url, durationSec)
+    }
+
+    override fun querySpeedTest(): SpeedTestState {
+        return Clash.querySpeedTest()
+    }
+
+    override fun cancelSpeedTest(): Boolean {
+        return Clash.cancelSpeedTest()
+    }
+
     // Fill appPackage/appLabel from the connection owner. The
     // kernel side resolves uid/package from the raw socket
     // addresses (process carries the package name in CMFA builds);

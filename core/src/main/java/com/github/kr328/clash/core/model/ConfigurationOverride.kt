@@ -162,7 +162,18 @@ data class ConfigurationOverride(
         // strips it from the backup zip and restores the local
         // value, like the WebDAV password.
         @SerialName("tailscale")
-        var tailscale: Tailscale? = null
+        var tailscale: Tailscale? = null,
+
+        // Manually pinned proxies of url-test / fallback groups:
+        // group name -> pinned proxy name. The kernel fixed state
+        // is in-memory only, so the proxy page replays these with
+        // patchSelector after a restart / config reload / profile
+        // switch. Combined-selection auto-pins are NOT stored here
+        // (they live in UiStore and are re-evaluated); entries
+        // whose group or proxy is absent from the current profile
+        // are skipped on replay.
+        @SerialName("pinned-proxies")
+        var pinnedProxies: Map<String, String>? = null
     )
 
     @Serializable

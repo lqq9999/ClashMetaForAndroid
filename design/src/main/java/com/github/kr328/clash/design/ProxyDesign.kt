@@ -2,11 +2,14 @@ package com.github.kr328.clash.design
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.widget.Toast
 import androidx.viewpager2.widget.ViewPager2
 import com.github.kr328.clash.core.model.Proxy
-import com.github.kr328.clash.core.model.ProxySort
+import com.github.kr328.clash.design.component.SpeedDisplay
+import com.github.kr328.clash.design.store.ProxySortMode
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.design.adapter.ProxyAdapter
 import com.github.kr328.clash.design.adapter.ProxyPageAdapter
@@ -38,7 +41,24 @@ class ProxyDesign(
         object ReLaunch : Request()
 
         data class PatchMode(val mode: TunnelState.Mode?) : Request()
-        data class Reload(val index: Int, val sort: ProxySort? = null) : Request()
+        data class Reload(val index: Int, val sort: ProxySortMode? = null) : Request()
+
+        // Search box text changed; the activity filters the
+        // currently displayed group by it (empty = no filter).
+        data class SearchChanged(val query: String) : Request()
+
+        // Long-pressed a group name tab: edit its manual top-pins.
+        data class EditManualPinned(val index: Int) : Request()
+
+        // Real speed test menu entries; they act on the currently
+        // displayed group, which the activity resolves.
+        object SpeedTestAll : Request()
+        object SpeedTestMissing : Request()
+        object SpeedTestSource : Request()
+        object SpeedTestDuration : Request()
+        object SpeedTestProgress : Request()
+
+        data class CombinedSelect(val enabled: Boolean) : Request()
         data class Select(val index: Int, val name: String) : Request()
         data class UrlTest(val index: Int, val manual: Boolean = true) : Request()
         data class UrlTestProxy(val index: Int, val name: String) : Request()
@@ -107,11 +127,16 @@ class ProxyDesign(
         parent: ProxyState,
         links: Map<String, ProxyState>,
         fixed: String,
-        keepUrlTesting: Boolean = false
+        keepUrlTesting: Boolean = false,
+        speeds: Map<String, SpeedDisplay> = emptyMap(),
+        topPinned: Set<String> = emptySet()
     ) {
         parent.fixed = fixed
 
-        adapter.updateAdapter(position, proxies, selectable, parent, links, testingProxies)
+        adapter.updateAdapter(
+            position, proxies, selectable, parent, links, testingProxies,
+            speeds, topPinned
+        )
 
         // Progressive reloads during a delay test must not clear the
         // progress state; only the final reload after the test does.
@@ -150,6 +175,7 @@ class ProxyDesign(
             binding.elevationView.visibility = View.GONE
             binding.pagesView.visibility = View.GONE
             binding.urlTestFloatView.visibility = View.GONE
+            binding.searchLayout.visibility = View.GONE
         } else {
             binding.urlTestFloatView.supportImageTintList = ColorStateList.valueOf(
                 context.resolveThemedColor(com.google.android.material.R.attr.colorOnPrimary)
@@ -203,6 +229,50 @@ class ProxyDesign(
             TabLayoutMediator(binding.tabLayoutView, binding.pagesView) { tab, index ->
                 tab.text = groupNames[index]
             }.attach()
+
+            // Long-press a group name tab to edit that group's
+            // manual top-pin list.
+            for (index in groupNames.indices) {
+                binding.tabLayoutView.getTabAt(index)?.view?.setOnLongClickListener {
+                    requests.trySend(Request.EditManualPinned(index))
+
+                    true
+                }
+            }
+
+            // Node search: filters the displayed group only, after
+            // hide/sort in the activity, so neither is disturbed.
+            // Debounced so each keystroke does not re-query.
+            var searchRunnable: Runnable? = null
+
+            binding.searchView.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, start: Int, count: Int, after: Int
+                ) = Unit
+
+                override fun onTextChanged(
+                    s: CharSequence?, start: Int, before: Int, count: Int
+                ) {
+                    val query = s?.toString().orEmpty()
+
+                    binding.searchClearView.visibility =
+                        if (query.isEmpty()) View.GONE else View.VISIBLE
+
+                    searchRunnable?.let { binding.searchView.removeCallbacks(it) }
+
+                    val runnable = Runnable {
+                        requests.trySend(Request.SearchChanged(query))
+                    }
+                    searchRunnable = runnable
+                    binding.searchView.postDelayed(runnable, 300)
+                }
+
+                override fun afterTextChanged(s: Editable?) = Unit
+            })
+
+            binding.searchClearView.setOnClickListener {
+                binding.searchView.setText("")
+            }
 
             val initialPosition = groupNames.indexOf(uiStore.proxyLastGroup)
 
@@ -261,6 +331,19 @@ class ProxyDesign(
 
     fun isProxyTesting(name: String): Boolean {
         return name in testingProxies
+    }
+
+    // Show/hide the "speed test running" menu entry, which
+    // reopens the progress dialog while a test runs in background.
+    fun setSpeedTesting(running: Boolean) {
+        menu.setSpeedTesting(running)
+    }
+
+    fun orderNames(index: Int): List<String> {
+        if (binding.pagesView.adapter == null)
+            return emptyList()
+
+        return adapter.orderNames(index)
     }
 
     private fun updateUrlTestButtonStatus() {

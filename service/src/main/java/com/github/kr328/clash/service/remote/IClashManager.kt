@@ -19,6 +19,12 @@ interface IClashManager {
     fun closeConnection(id: String): Boolean
     fun closeConnectionsByHost(host: String, destinationIP: String): Int
 
+    // Real download speed test: one at a time, poll for progress,
+    // cancel stops immediately. See SpeedTestState error codes.
+    fun startSpeedTest(name: String, url: String, durationSec: Int): Boolean
+    fun querySpeedTest(): SpeedTestState
+    fun cancelSpeedTest(): Boolean
+
     suspend fun healthCheck(group: String, url: String, timeoutMs: Int)
     suspend fun healthCheckProxy(name: String, url: String, timeoutMs: Int)
     suspend fun updateProvider(type: Provider.Type, name: String)

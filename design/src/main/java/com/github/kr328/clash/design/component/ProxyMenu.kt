@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.InputType
 import android.view.MenuItem
 import android.view.View
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
@@ -12,7 +13,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.widget.PopupMenu
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.github.kr328.clash.core.model.ProxySort
+import com.github.kr328.clash.design.store.ProxySortMode
 import com.github.kr328.clash.core.model.TunnelState
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.R
@@ -35,6 +36,12 @@ class ProxyMenu(
 
     fun show() {
         menu.show()
+    }
+
+    // While a real speed test runs (possibly with its progress
+    // dialog closed), the menu offers an entry to reopen it.
+    fun setSpeedTesting(running: Boolean) {
+        menu.menu.findItem(R.id.speed_test_running)?.isVisible = running
     }
 
     override fun onMenuItemClick(item: MenuItem): Boolean {
@@ -67,20 +74,57 @@ class ProxyMenu(
 
                 requests.trySend(ProxyDesign.Request.ReloadAll)
             }
-            R.id.default_ -> {
-                uiStore.proxySort = ProxySort.Default
+            R.id.sort_combined -> {
+                uiStore.proxySortMode = ProxySortMode.Combined
 
                 requests.trySend(ProxyDesign.Request.ReloadAll)
             }
-            R.id.name -> {
-                uiStore.proxySort = ProxySort.Title
+            R.id.sort_pinned_combined -> {
+                uiStore.proxySortMode = ProxySortMode.PinnedCombined
 
                 requests.trySend(ProxyDesign.Request.ReloadAll)
             }
             R.id.delay -> {
-                uiStore.proxySort = ProxySort.Delay
+                uiStore.proxySortMode = ProxySortMode.Delay
 
                 requests.trySend(ProxyDesign.Request.ReloadAll)
+            }
+            R.id.sort_speed -> {
+                uiStore.proxySortMode = ProxySortMode.Speed
+
+                requests.trySend(ProxyDesign.Request.ReloadAll)
+            }
+            R.id.default_ -> {
+                uiStore.proxySortMode = ProxySortMode.Default
+
+                requests.trySend(ProxyDesign.Request.ReloadAll)
+            }
+            R.id.name -> {
+                uiStore.proxySortMode = ProxySortMode.Name
+
+                requests.trySend(ProxyDesign.Request.ReloadAll)
+            }
+            R.id.speed_test_all -> {
+                requests.trySend(ProxyDesign.Request.SpeedTestAll)
+            }
+            R.id.speed_test_missing -> {
+                requests.trySend(ProxyDesign.Request.SpeedTestMissing)
+            }
+            R.id.speed_test_source -> {
+                requests.trySend(ProxyDesign.Request.SpeedTestSource)
+            }
+            R.id.speed_test_duration -> {
+                requests.trySend(ProxyDesign.Request.SpeedTestDuration)
+            }
+            R.id.speed_test_running -> {
+                requests.trySend(ProxyDesign.Request.SpeedTestProgress)
+            }
+            R.id.combined_select -> {
+                uiStore.proxyCombinedSelect = item.isChecked
+
+                requests.trySend(
+                    ProxyDesign.Request.CombinedSelect(item.isChecked)
+                )
             }
             R.id.dont_modify -> {
                 requests.trySend(ProxyDesign.Request.PatchMode(null))
@@ -99,6 +143,11 @@ class ProxyMenu(
             }
             R.id.hide_timeout -> {
                 uiStore.proxyHideTimeout = item.isChecked
+
+                requests.trySend(ProxyDesign.Request.ReloadAll)
+            }
+            R.id.auto_flag -> {
+                uiStore.setAutoFlagFor(activeProfileUuid, item.isChecked)
 
                 requests.trySend(ProxyDesign.Request.ReloadAll)
             }
@@ -179,11 +228,40 @@ class ProxyMenu(
             setPadding(0, spacing, 0, 0)
         }
 
+        // Quick-fill presets for the test URL; tapping one only
+        // fills the field, the user can still edit it by hand and
+        // nothing is migrated automatically.
+        val presets = listOf(
+            "Cloudflare" to "https://cp.cloudflare.com/generate_204",
+            "Google" to "https://www.gstatic.com/generate_204",
+            "微软" to "https://www.msftconnecttest.com/connecttest.txt",
+            "Apple" to "https://captive.apple.com/hotspot-detect.html",
+        )
+        val presetRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+
+            presets.forEach { (name, url) ->
+                addView(Button(context).apply {
+                    text = name
+                    textSize = 13f
+                    isAllCaps = false
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                    setOnClickListener {
+                        urlInput.setText(url)
+                        urlInput.setSelection(url.length)
+                    }
+                })
+            }
+        }
+
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(padding, 0, padding, 0)
 
             addView(label(R.string.delay_test_url))
+            addView(presetRow)
             addView(urlInput)
             addView(label(R.string.delay_test_timeout_sec))
             addView(timeoutInput)
@@ -219,6 +297,8 @@ class ProxyMenu(
         menu.menu.apply {
             findItem(R.id.not_selectable).isChecked = uiStore.proxyExcludeNotSelectable
             findItem(R.id.hide_timeout).isChecked = uiStore.proxyHideTimeout
+            findItem(R.id.auto_flag).isChecked =
+                uiStore.autoFlagFor(activeProfileUuid)
             findItem(R.id.auto_sort_by_delay).isChecked = uiStore.proxyAutoSortByDelay
             findItem(R.id.auto_test_on_enter).isChecked = uiStore.proxyAutoTestOnEnter
 
@@ -228,10 +308,17 @@ class ProxyMenu(
                 3 -> findItem(R.id.multiple).isChecked = true
             }
 
-            when (uiStore.proxySort) {
-                ProxySort.Default -> findItem(R.id.default_).isChecked = true
-                ProxySort.Title -> findItem(R.id.name).isChecked = true
-                ProxySort.Delay -> findItem(R.id.delay).isChecked = true
+            findItem(R.id.combined_select).isChecked = uiStore.proxyCombinedSelect
+
+            when (uiStore.proxySortMode) {
+                ProxySortMode.Combined ->
+                    findItem(R.id.sort_combined).isChecked = true
+                ProxySortMode.PinnedCombined ->
+                    findItem(R.id.sort_pinned_combined).isChecked = true
+                ProxySortMode.Delay -> findItem(R.id.delay).isChecked = true
+                ProxySortMode.Speed -> findItem(R.id.sort_speed).isChecked = true
+                ProxySortMode.Default -> findItem(R.id.default_).isChecked = true
+                ProxySortMode.Name -> findItem(R.id.name).isChecked = true
             }
 
             when (mode) {

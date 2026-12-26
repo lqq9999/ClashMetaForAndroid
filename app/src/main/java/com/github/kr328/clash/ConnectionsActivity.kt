@@ -59,6 +59,8 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
                                 design.disconnect(it.connection)
                             ConnectionsDesign.Request.ManualRules ->
                                 design.showManualRules()
+                            ConnectionsDesign.Request.DisconnectAll ->
+                                design.disconnectAll()
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -78,6 +80,57 @@ class ConnectionsActivity : BaseActivity<ConnectionsDesign>() {
                 throw e
             } catch (e: Throwable) {
                 setStatus("断开失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    private fun ConnectionsDesign.disconnectAll() {
+        this@ConnectionsActivity.launch {
+            try {
+                val connections = withClash { queryConnections() }
+
+                if (connections.isEmpty()) {
+                    setStatus("没有可断开的连接")
+                    return@launch
+                }
+
+                AlertDialog.Builder(this@ConnectionsActivity)
+                    .setTitle("断开全部连接？")
+                    .setMessage(
+                        "将断开当前 ${connections.size} 条连接，" +
+                            "应用会自动重连（走当前规则）。"
+                    )
+                    .setPositiveButton("断开全部") { _, _ ->
+                        this@ConnectionsActivity.launch {
+                            try {
+                                val current = withClash { queryConnections() }
+                                var closed = 0
+
+                                for (connection in current) {
+                                    if (withClash {
+                                            closeConnection(connection.id)
+                                        }
+                                    ) {
+                                        closed++
+                                    }
+                                }
+
+                                setStatus("已断开 $closed 条连接")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                setStatus(
+                                    "断开失败：${e.javaClass.simpleName}: ${e.message}"
+                                )
+                            }
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                setStatus("读取连接失败：${e.javaClass.simpleName}: ${e.message}")
             }
         }
     }

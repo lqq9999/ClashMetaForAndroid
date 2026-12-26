@@ -392,4 +392,17 @@
     <string name="tailscale">Tailscale</string>
     <string name="webdav_backup">WebDAV Backup</string>
     <string name="connections">Live Connections</string>
+    <string name="sort_combined">Combined (Delay + Speed)</string>
+    <string name="sort_pinned_combined">Manual Pinned + Combined</string>
+    <string name="sort_speed">Real Speed</string>
+    <string name="combined_select">Combined Auto Select (only when clearly better, 10 min cooldown per group)</string>
+    <string name="speed_test">Real Speed Test</string>
+    <string name="speed_test_all">Test Whole Group</string>
+    <string name="speed_test_missing">Test Only Without Result</string>
+    <string name="speed_test_source">Speed Test Source</string>
+    <string name="speed_test_duration">Speed Test Duration (This Profile)</string>
+    <string name="speed_test_running">Speed Test Running…</string>
+    <string name="proxy_search_hint">Search proxies in this group</string>
+    <string name="proxy_search_clear">Clear</string>
+    <string name="auto_flag">Auto Flag (This Profile)</string>
 </resources>

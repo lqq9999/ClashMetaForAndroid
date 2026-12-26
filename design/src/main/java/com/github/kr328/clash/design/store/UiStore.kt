@@ -59,6 +59,122 @@ class UiStore(context: Context) {
         values = ProxySort.values()
     )
 
+    // Six-way sort mode (v21), global for all groups. Stored by
+    // enum name; empty means not set yet, in which case the legacy
+    // proxySort choice migrates (Default/Delay/Title -> Default/
+    // Delay/Name) so upgrading keeps the user's existing sort.
+    private var proxySortModeRaw: String by store.string(
+        key = "proxy_sort_mode",
+        defaultValue = ""
+    )
+
+    var proxySortMode: ProxySortMode
+        get() = ProxySortMode.fromName(proxySortModeRaw)
+            ?: ProxySortMode.fromLegacy(proxySort.name)
+            ?: ProxySortMode.Default
+        set(value) {
+            proxySortModeRaw = value.name
+
+            // Keep the legacy value in step for the modes it can
+            // express; the kernel is always asked for configured
+            // order now and sorting happens locally.
+            proxySort = when (value) {
+                ProxySortMode.Default -> ProxySort.Default
+                ProxySortMode.Delay -> ProxySort.Delay
+                ProxySortMode.Name -> ProxySort.Title
+                else -> proxySort
+            }
+        }
+
+    // Combined auto-selection: after a delay or speed test, switch
+    // (selector) or pin (url-test/fallback) the combined-best node
+    // when it is clearly better, at most once per group per
+    // 10 minutes. Default off.
+    var proxyCombinedSelect: Boolean by store.boolean(
+        key = "proxy_combined_select",
+        defaultValue = false
+    )
+
+    // Manual top-pin lists per profile + group (see
+    // ManualPinFormat). In ui.xml, so WebDAV backup carries them.
+    private var proxyManualPinned: String by store.string(
+        key = "proxy_manual_pinned",
+        defaultValue = ""
+    )
+
+    fun manualPinnedFor(profileUuid: String?, group: String): List<String> {
+        if (profileUuid.isNullOrEmpty())
+            return emptyList()
+
+        return ManualPinFormat.parse(proxyManualPinned)[
+            ManualPinFormat.key(profileUuid, group)
+        ] ?: emptyList()
+    }
+
+    fun setManualPinnedFor(
+        profileUuid: String?,
+        group: String,
+        names: List<String>
+    ) {
+        if (profileUuid.isNullOrEmpty())
+            return
+
+        val entries = ManualPinFormat.parse(proxyManualPinned).toMutableMap()
+        val key = ManualPinFormat.key(profileUuid, group)
+
+        if (names.isEmpty()) {
+            entries.remove(key)
+        } else {
+            entries[key] = names.distinct()
+        }
+
+        proxyManualPinned = ManualPinFormat.serialize(entries)
+    }
+
+    // Combined-selection bookkeeping per profile + group (see
+    // AutoPinFormat): which node it auto-pinned and when it last
+    // switched, for manual-pin protection and the cooldown.
+    private var proxyAutoPinned: String by store.string(
+        key = "proxy_auto_pinned",
+        defaultValue = ""
+    )
+
+    fun autoPinFor(profileUuid: String?, group: String): AutoPinFormat.Entry? {
+        if (profileUuid.isNullOrEmpty())
+            return null
+
+        return AutoPinFormat.parse(proxyAutoPinned)[
+            AutoPinFormat.key(profileUuid, group)
+        ]
+    }
+
+    fun setAutoPinFor(
+        profileUuid: String?,
+        group: String,
+        node: String,
+        lastSwitchAt: Long
+    ) {
+        if (profileUuid.isNullOrEmpty())
+            return
+
+        val entries = AutoPinFormat.parse(proxyAutoPinned).toMutableMap()
+
+        entries[AutoPinFormat.key(profileUuid, group)] =
+            AutoPinFormat.Entry(node, lastSwitchAt)
+
+        proxyAutoPinned = AutoPinFormat.serialize(entries)
+    }
+
+    fun clearAutoPinFor(profileUuid: String?, group: String) {
+        if (profileUuid.isNullOrEmpty())
+            return
+
+        val entries = AutoPinFormat.parse(proxyAutoPinned).toMutableMap()
+
+        if (entries.remove(AutoPinFormat.key(profileUuid, group)) != null)
+            proxyAutoPinned = AutoPinFormat.serialize(entries)
+    }
+
     var proxyLastGroup: String by store.string(
         key = "proxy_last_group",
         defaultValue = ""
@@ -295,6 +411,206 @@ class UiStore(context: Context) {
         proxyDelayCache = delayCacheEntries.entries.joinToString(",") { (key, entry) ->
             "$key=${entry.delay}:${entry.lastTestAt}"
         }
+    }
+
+    // Real download speed results, kept like the delay cache:
+    // per profile UUID + proxy name, peak MB/s + measured time,
+    // capped at SpeedCacheFormat.LIMIT entries. Lives in ui.xml,
+    // so WebDAV backup carries it (only webdav_password is
+    // stripped from ui.xml, see BackupManager).
+    private var proxySpeedCache: String by store.string(
+        key = "proxy_speed_cache",
+        defaultValue = ""
+    )
+
+    private var speedCacheLoaded = false
+    private val speedCacheEntries = LinkedHashMap<String, SpeedCacheEntry>()
+
+    private fun loadSpeedCache() {
+        if (speedCacheLoaded)
+            return
+
+        speedCacheLoaded = true
+        speedCacheEntries.putAll(SpeedCacheFormat.parse(proxySpeedCache))
+    }
+
+    // Stored speeds for one profile, keyed by proxy name. Empty
+    // when there is no active profile, so results never leak
+    // across profiles.
+    fun proxySpeedCacheFor(profileUuid: String?): Map<String, SpeedCacheEntry> {
+        if (profileUuid.isNullOrEmpty())
+            return emptyMap()
+
+        loadSpeedCache()
+
+        val result = mutableMapOf<String, SpeedCacheEntry>()
+
+        for ((key, entry) in speedCacheEntries) {
+            val name = SpeedCacheFormat.nameOf(key, profileUuid) ?: continue
+
+            result[name] = entry
+        }
+
+        return result
+    }
+
+    fun proxySpeedFor(profileUuid: String?, name: String): SpeedCacheEntry? {
+        if (profileUuid.isNullOrEmpty())
+            return null
+
+        loadSpeedCache()
+
+        return speedCacheEntries[SpeedCacheFormat.key(profileUuid, name)]
+    }
+
+    // Records results that are newer than what is cached. Failed
+    // or cancelled tests must not be recorded: the previous result
+    // stays until a successful test replaces it.
+    fun updateProxySpeedCache(
+        profileUuid: String?,
+        updates: Map<String, SpeedCacheEntry>
+    ) {
+        if (profileUuid.isNullOrEmpty() || updates.isEmpty())
+            return
+
+        loadSpeedCache()
+
+        if (SpeedCacheFormat.merge(speedCacheEntries, profileUuid, updates))
+            proxySpeedCache = SpeedCacheFormat.serialize(speedCacheEntries)
+    }
+
+    fun recordProxySpeed(
+        profileUuid: String?,
+        name: String,
+        mbps: Double,
+        lastTestAt: Long = System.currentTimeMillis()
+    ) {
+        updateProxySpeedCache(
+            profileUuid,
+            mapOf(name to SpeedCacheEntry(mbps, lastTestAt))
+        )
+    }
+
+    // Selected speed test source id (see app SpeedTestSource),
+    // global rather than per profile. Empty means the default.
+    var proxySpeedTestSource: String by store.string(
+        key = "proxy_speed_test_source",
+        defaultValue = ""
+    )
+
+    // Download window per profile, stored as "uuid=seconds,...".
+    // A profile without an entry uses SpeedTestDuration.DEFAULT_SEC.
+    private var proxySpeedTestDurationByProfile: String by store.string(
+        key = "proxy_speed_test_duration_by_profile",
+        defaultValue = ""
+    )
+
+    fun proxySpeedTestDurationSecFor(profileUuid: String?): Int {
+        if (!profileUuid.isNullOrEmpty()) {
+            for (entry in proxySpeedTestDurationByProfile.split(',')) {
+                val parts = entry.split('=', limit = 2)
+
+                if (parts.size == 2 && parts[0] == profileUuid)
+                    return SpeedTestDuration.sanitize(
+                        parts[1].toIntOrNull() ?: SpeedTestDuration.DEFAULT_SEC
+                    )
+            }
+        }
+
+        return SpeedTestDuration.DEFAULT_SEC
+    }
+
+    fun setProxySpeedTestDurationSecFor(profileUuid: String?, durationSec: Int) {
+        if (profileUuid.isNullOrEmpty())
+            return
+
+        val entries = proxySpeedTestDurationByProfile
+            .split(',')
+            .filter { it.isNotEmpty() && !it.startsWith("$profileUuid=") }
+            .toMutableList()
+
+        entries.add("$profileUuid=${SpeedTestDuration.sanitize(durationSec)}")
+
+        proxySpeedTestDurationByProfile = entries.joinToString(",")
+    }
+
+    // Automatic flag prefix on proxy display names, per profile
+    // (default off): "uuid=1,uuid=0". Manual flag choices below
+    // apply whether or not auto-flag is on.
+    private var proxyAutoFlagByProfile: String by store.string(
+        key = "proxy_auto_flag_by_profile",
+        defaultValue = ""
+    )
+
+    fun autoFlagFor(profileUuid: String?): Boolean {
+        if (profileUuid.isNullOrEmpty())
+            return false
+
+        for (entry in proxyAutoFlagByProfile.split(',')) {
+            val parts = entry.split('=', limit = 2)
+
+            if (parts.size == 2 && parts[0] == profileUuid)
+                return parts[1] == "1"
+        }
+
+        return false
+    }
+
+    fun setAutoFlagFor(profileUuid: String?, enabled: Boolean) {
+        if (profileUuid.isNullOrEmpty())
+            return
+
+        val entries = proxyAutoFlagByProfile
+            .split(',')
+            .filter { it.isNotEmpty() && !it.startsWith("$profileUuid=") }
+            .toMutableList()
+
+        entries.add("$profileUuid=${if (enabled) 1 else 0}")
+
+        proxyAutoFlagByProfile = entries.joinToString(",")
+    }
+
+    // Manual flag choices per profile + proxy (see
+    // FlagOverrideFormat). In ui.xml, so WebDAV backup carries
+    // them.
+    private var proxyFlagOverrides: String by store.string(
+        key = "proxy_flag_overrides",
+        defaultValue = ""
+    )
+
+    fun flagOverridesFor(profileUuid: String?): Map<String, String> {
+        if (profileUuid.isNullOrEmpty())
+            return emptyMap()
+
+        val result = mutableMapOf<String, String>()
+
+        for ((key, code) in FlagOverrideFormat.parse(proxyFlagOverrides)) {
+            val name = FlagOverrideFormat.nameOf(key, profileUuid)
+                ?: continue
+
+            result[name] = code
+        }
+
+        return result
+    }
+
+    // code null restores automatic detection; ProxyFlags.NONE
+    // means explicitly no flag.
+    fun setFlagOverrideFor(profileUuid: String?, name: String, code: String?) {
+        if (profileUuid.isNullOrEmpty())
+            return
+
+        val entries = FlagOverrideFormat.parse(proxyFlagOverrides)
+            .toMutableMap()
+        val key = FlagOverrideFormat.key(profileUuid, name)
+
+        if (code == null) {
+            entries.remove(key)
+        } else {
+            entries[key] = code
+        }
+
+        proxyFlagOverrides = FlagOverrideFormat.serialize(entries)
     }
 
     var accessControlSort: AppInfoSort by store.enum(

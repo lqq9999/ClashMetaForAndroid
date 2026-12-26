@@ -141,3 +141,26 @@ func updateProvider(completable unsafe.Pointer, pType C.c_string, name C.c_strin
 func suspend(suspended C.int) {
 	tunnel.Suspend(suspended != 0)
 }
+
+//export startSpeedTest
+func startSpeedTest(name, url C.c_string, durationSec C.int) C.int {
+	if tunnel.StartSpeedTest(C.GoString(name), C.GoString(url), int(durationSec)) {
+		return 1
+	}
+
+	return 0
+}
+
+//export querySpeedTest
+func querySpeedTest() *C.char {
+	return marshalJson(tunnel.QuerySpeedTest())
+}
+
+//export cancelSpeedTest
+func cancelSpeedTest() C.int {
+	if tunnel.CancelSpeedTest() {
+		return 1
+	}
+
+	return 0
+}

@@ -148,6 +148,19 @@ class ProxyView(
 
         val delayWidth = state.rect.width()
 
+        // Real-speed label, drawn right-aligned on the subtitle
+        // line; the delay keeps its centered position.
+        val speedText = state.speed.text
+        val speedCount = paint.breakText(
+            speedText,
+            false,
+            (width - state.config.layoutPadding * 2 - state.config.contentPadding * 2)
+                .coerceAtLeast(0f),
+            null
+        )
+        state.paint.getTextBounds(speedText, 0, speedCount, state.rect)
+        val speedWidth = state.rect.width()
+
         // Pin marker for a proxy pinned in a url-test/fallback group,
         // drawn in the top-right corner above the delay text.
         val pinText = "📌"
@@ -161,7 +174,7 @@ class ProxyView(
         val mainTextWidth = (width -
                 state.config.layoutPadding * 2 -
                 state.config.contentPadding * 2 -
-                delayWidth -
+                maxOf(delayWidth, speedWidth) -
                 pinWidth -
                 state.config.textMargin * 2
                 )
@@ -198,6 +211,21 @@ class ProxyView(
             val y = height / 2f - textOffset
 
             drawText(state.delayText, 0, delayCount, x, y, paint)
+        }
+
+        // draw real speed on the subtitle line, right-aligned
+        if (speedCount > 0) {
+            paint.color = state.speed.color
+            paint.alpha = state.speed.alpha
+
+            val x = width - state.config.layoutPadding -
+                    state.config.contentPadding - speedWidth
+            val y = state.config.layoutPadding +
+                    (height - state.config.layoutPadding * 2) / 3f * 2 - textOffset
+
+            canvas.drawText(speedText, 0, speedCount, x, y, paint)
+
+            paint.alpha = 255
         }
 
         paint.color = state.controls

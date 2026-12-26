@@ -1,9 +1,12 @@
 package com.github.kr328.clash
 
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -13,21 +16,111 @@ import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.Proxy
 import com.github.kr328.clash.core.model.ProxySort
+import com.github.kr328.clash.core.model.ConfigurationOverride
 import com.github.kr328.clash.design.ProxyDesign
+import com.github.kr328.clash.design.component.SpeedDisplay
 import com.github.kr328.clash.design.model.ProxyState
 import com.github.kr328.clash.design.ui.ToastDuration
+import com.github.kr328.clash.design.store.ProxyFlags
+import com.github.kr328.clash.design.store.ProxyRanking
+import com.github.kr328.clash.design.store.ProxySortMode
+import com.github.kr328.clash.design.store.RankNode
+import com.github.kr328.clash.design.store.SpeedCacheEntry
 import com.github.kr328.clash.design.store.UiStore
+import com.github.kr328.clash.util.ProxyConfigParser
+import com.github.kr328.clash.util.SpeedTestSource
+import com.github.kr328.clash.util.runSpeedTestWithFallback
+import com.github.kr328.clash.util.speedTestErrorText
 import com.github.kr328.clash.util.withClash
 import com.github.kr328.clash.util.withProfile
+import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 class ProxyActivity : BaseActivity<ProxyDesign>() {
+    // Mirrors of main() locals the member helpers below need.
+    private var designRef: ProxyDesign? = null
+    private var groupNamesRef: List<String> = emptyList()
+    private var activeUuidRef: String? = null
+    private var activeNameRef: String? = null
+    private var searchQuery: String = ""
+
+    // Real speed test run state (one at a time; the kernel also
+    // refuses a second). Survives closing the progress dialog:
+    // the menu entry reopens it. Leaving the page cancels via the
+    // activity scope.
+    private class SpeedRun(
+        val groupIndex: Int,
+        val groupName: String,
+        val profileUuid: String?,
+        val total: Int,
+        val single: Boolean,
+    ) {
+        var done: Int = 0
+        var success: Int = 0
+        val failures = mutableListOf<Pair<String, String>>()
+        var currentName: String = ""
+        var currentMbps: Double = 0.0
+        var peakMbps: Double = 0.0
+        var note: String = ""
+        var stopping: Boolean = false
+        var finished: Boolean = false
+        var cancelled: Boolean = false
+    }
+
+    private var speedRun: SpeedRun? = null
+    private var speedJob: Job? = null
+    private var speedDialog: AlertDialog? = null
+    private var speedDialogText: TextView? = null
+    private var speedDialogStop: Button? = null
+
+    // Session-only speed failures (name -> plain reason), shown as
+    // an em dash on the card. Not persisted: a failure never
+    // replaces the stored result, and after a restart an old
+    // failure is not news.
+    private val speedFailures = mutableMapOf<String, String>()
+
+    // In-memory combined-selection cooldown, backing the persisted
+    // record when there is no active profile to key it by.
+    private val combinedCooldownMemory = mutableMapOf<String, Long>()
+
+    // Frozen display order per page while a test runs: page index
+    // to (owner, names in pre-test order). Reloads during the test
+    // keep this order and only update delay numbers / selection /
+    // hide-timeout filtering, so url-test groups whose kernel
+    // "now" keeps changing do not make the list jump around; the
+    // final reload after the test sorts once. Hide-timeout still
+    // applies in real time (timed-out nodes disappear one by one).
+    private val frozenOrders = mutableMapOf<Int, Pair<String, List<String>>>()
+
+    private fun freezeOrder(index: Int, owner: String) {
+        if (index in frozenOrders)
+            return
+
+        val order = designRef?.orderNames(index).orEmpty()
+
+        if (order.isNotEmpty())
+            frozenOrders[index] = owner to order
+    }
+
+    private fun unfreezeOrder(index: Int, owner: String) {
+        if (frozenOrders[index]?.first == owner)
+            frozenOrders.remove(index)
+    }
+
     override suspend fun main() {
         val mode = withClash { queryOverride(Clash.OverrideSlot.Session).mode }
         val names = withClash { queryProxyGroupNames(uiStore.proxyExcludeNotSelectable) }
@@ -62,6 +155,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             activeProfileUuid,
             activeProfileName
         )
+
+        designRef = design
+        groupNamesRef = names
+        activeUuidRef = activeProfileUuid
+        activeNameRef = activeProfileName
 
         // Auto-test a group when it becomes the displayed page (on
         // entering the proxy page or switching to it), unless its
@@ -135,6 +233,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             if (!uiStore.proxyAutoTestOnEnter || !activityStarted)
                 return
 
+            // A real speed test is saturating nodes one by one;
+            // delay tests during it would measure the download.
+            if (speedRun?.finished == false)
+                return
+
             if (index !in names.indices || index in testingIndices ||
                 index in checkingIndices
             )
@@ -206,6 +309,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
         design.requests.send(ProxyDesign.Request.ReloadAll)
 
+        // Restore manually pinned url-test/fallback proxies: the
+        // kernel fixed state does not survive a restart or config
+        // reload, the persist override does.
+        replayPinnedProxies()
+
         // Initial page: wait a beat so the design has positioned the
         // pager on the last-used group, then auto-test that group.
         // Page switches after this arrive as Request.PageShown.
@@ -251,7 +359,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 if (now - lastAutoTestAt >= intervalSec * 1000L) {
                     lastAutoTestAt = now
 
-                    if (activityStarted)
+                    if (activityStarted && speedRun?.finished != false)
                         design.requestUrlTesting(manual = false)
                 }
             }
@@ -262,8 +370,19 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 events.onReceive {
                     when (it) {
                         Event.ProfileLoaded -> {
+                            // Switching profile cancels a running
+                            // speed test; the in-flight node is
+                            // discarded, finished nodes keep their
+                            // recorded result under the old profile.
+                            if (speedRun?.finished == false) {
+                                speedRun?.stopping = true
+                                speedJob?.cancel()
+                            }
+                            speedFailures.clear()
+
                             activeProfileUuid =
                                 withProfile { queryActive() }?.uuid?.toString()
+                            activeUuidRef = activeProfileUuid
 
                             val newNames = withClash {
                                 queryProxyGroupNames(uiStore.proxyExcludeNotSelectable)
@@ -273,6 +392,13 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 startActivity(ProxyActivity::class.intent)
 
                                 finish()
+                            } else {
+                                // Same groups, new profile: restore
+                                // manual pins for it and refresh.
+                                replayPinnedProxies()
+                                design.requests.trySend(
+                                    ProxyDesign.Request.ReloadAll
+                                )
                             }
                         }
                         else -> Unit
@@ -299,33 +425,32 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                             // A page that is mid-test keeps the
                             // configured order even on a ReloadAll
                             // (e.g. after selecting a proxy in
-                            // another group): delay-sorting it now
-                            // would make the list jump around. The
-                            // test's final reload re-sorts.
-                            val sort = (it.sort ?: uiStore.proxySort).let { s ->
-                                if (s == ProxySort.Delay && keepUrlTesting)
-                                    ProxySort.Default
-                                else
+                            // another group): sorting it by fresh
+                            // delays now would make the list jump
+                            // around. Name order is stable and may
+                            // stay. The test's final reload re-sorts.
+                            val sort = (it.sort ?: uiStore.proxySortMode).let { s ->
+                                if (keepUrlTesting &&
+                                    s != ProxySortMode.Default &&
+                                    s != ProxySortMode.Name
+                                ) {
+                                    ProxySortMode.Default
+                                } else {
                                     s
+                                }
                             }
 
                             launch {
                                 val group = reloadLock.withPermit {
                                     withClash {
+                                        // All sorting is local, after
+                                        // the hide-timeout filter, so
+                                        // nested groups keep their
+                                        // configured slots. Ask the
+                                        // kernel for configured order.
                                         queryProxyGroup(
                                             names[it.index],
-                                            // Delay sorting is done
-                                            // locally below, after the
-                                            // hide-timeout filter, so
-                                            // nested groups can keep
-                                            // their configured slots.
-                                            // Ask the kernel for the
-                                            // configured order.
-                                            if (sort == ProxySort.Delay) {
-                                                ProxySort.Default
-                                            } else {
-                                                sort
-                                            }
+                                            ProxySort.Default
                                         )
                                     }
                                 }
@@ -358,13 +483,23 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // it with fresh results). url-test /
                                 // fallback groups have their own
                                 // fallback and are left alone.
+                                val pinnedList = uiStore.manualPinnedFor(
+                                    activeProfileUuid, groupName
+                                )
+                                val pinnedSet = pinnedList.toSet()
+
                                 val nowProxy = mergedProxies.firstOrNull { p ->
                                     p.name == group.now
                                 }
+                                // A manually top-pinned current proxy
+                                // stays visible when dead (hide
+                                // exemption), so it is not switched
+                                // away from behind the user's back.
                                 val nowDeadAndHidden =
                                     group.type == "Selector" &&
                                         uiStore.proxyHideTimeout &&
                                         !keepUrlTesting &&
+                                        group.now !in pinnedSet &&
                                         nowProxy != null &&
                                         !nowProxy.keepsPosition() &&
                                         nowProxy.tested &&
@@ -424,43 +559,123 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     mergedProxies.filter { proxy ->
                                         // Nested groups and built-ins
                                         // (REJECT always "times out")
-                                        // are never hidden.
+                                        // are never hidden, and neither
+                                        // are manually top-pinned
+                                        // proxies, in any sort mode.
                                         proxy.keepsPosition() ||
+                                            proxy.name in pinnedSet ||
                                             !(proxy.tested && proxy.delay >= 65535)
                                     }
                                 } else {
                                     mergedProxies
                                 }
 
-                                // Sort by delay only real proxies.
-                                // Nested groups (Telegram, TikTok,
-                                // ...) stay exactly where the
-                                // config put them; real proxies are
-                                // sorted among their own slots. The
+                                // Sort only real proxies. Nested
+                                // groups (Telegram, TikTok, ...)
+                                // stay exactly where the config put
+                                // them; real proxies are sorted
+                                // among their own slots (manual
+                                // top-pins in PinnedCombined mode
+                                // are the one exception: they form
+                                // a segment at the very front). The
                                 // all-nodes group (全部节点 / 所有节点)
-                                // is never delay-sorted: it keeps the
-                                // configured order, whether the sort
-                                // was picked by hand or applied after
-                                // a manual test.
-                                val proxies = if (sort == ProxySort.Delay &&
-                                    !groupName.contains("全部节点") &&
-                                    !groupName.contains("所有节点")
+                                // is never sorted in any mode,
+                                // top-pins included: it keeps the
+                                // configured order.
+                                val speedCache =
+                                    uiStore.proxySpeedCacheFor(activeProfileUuid)
+                                val isAllNodes =
+                                    groupName.contains("全部节点") ||
+                                        groupName.contains("所有节点")
+                                val frozen = frozenOrders[it.index]?.second
+                                val sorted = when {
+                                    frozen != null -> {
+                                        // Test running on this page:
+                                        // keep the pre-test order,
+                                        // whatever the sort mode.
+                                        // Names not in the snapshot
+                                        // (new nodes) go last.
+                                        val rank = frozen.withIndex()
+                                            .associate { (i, name) -> name to i }
+
+                                        visible.sortedBy {
+                                            rank[it.name] ?: Int.MAX_VALUE
+                                        }
+                                    }
+                                    sort == ProxySortMode.Default ||
+                                        isAllNodes -> visible
+                                    else -> sortKeepingGroups(
+                                        visible, sort, pinnedList, speedCache
+                                    )
+                                }
+
+                                // Search filters last, and only the
+                                // displayed page, so hide/sort and
+                                // other pages are untouched.
+                                val proxies = if (searchQuery.isNotEmpty() &&
+                                    it.index == design.currentPageIndex
                                 ) {
-                                    sortByDelayKeepingGroups(visible)
+                                    sorted.filter { proxy ->
+                                        ProxyRanking.matchesSearch(
+                                            proxy.name, proxy.title, searchQuery
+                                        )
+                                    }
                                 } else {
-                                    visible
+                                    sorted
+                                }
+
+                                // Flag prefix is display-only:
+                                // title changes, the real name
+                                // (selection, caches, search)
+                                // does not.
+                                val flagOverrides =
+                                    uiStore.flagOverridesFor(activeProfileUuid)
+                                val autoFlag =
+                                    uiStore.autoFlagFor(activeProfileUuid)
+                                val displayProxies = if (autoFlag ||
+                                    flagOverrides.isNotEmpty()
+                                ) {
+                                    proxies.map { proxy ->
+                                        if (proxy.keepsPosition()) {
+                                            proxy
+                                        } else {
+                                            // Detect from the real
+                                            // name, prefix the title
+                                            // (they can differ).
+                                            val override =
+                                                flagOverrides[proxy.name]
+                                            val code = ProxyFlags.effectiveCode(
+                                                proxy.name, override, autoFlag
+                                            )
+                                            val title = when {
+                                                code == null -> proxy.title
+                                                override == null &&
+                                                    ProxyFlags.hasFlagPrefix(
+                                                        proxy.title
+                                                    ) -> proxy.title
+                                                else ->
+                                                    "${ProxyFlags.flagEmoji(code)} ${proxy.title}"
+                                            }
+
+                                            proxy.copy(title = title)
+                                        }
+                                    }
+                                } else {
+                                    proxies
                                 }
 
                                 design.updateGroup(
                                     it.index,
-                                    proxies,
+                                    displayProxies,
                                     group.type == "Selector" ||
                                         group.type == "URLTest" ||
                                         group.type == "Fallback",
                                     state,
                                     unorderedStates,
                                     group.fixed,
-                                    keepUrlTesting
+                                    keepUrlTesting,
+                                    buildSpeedDisplays(proxies, speedCache),
+                                    pinnedSet
                                 )
                             }
                         }
@@ -472,12 +687,20 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 if (state.fixed == it.name) {
                                     // Tap the pinned proxy again to
                                     // unpin and return to automatic
-                                    // fastest selection.
+                                    // fastest selection. This is a
+                                    // manual unpin even when the pin
+                                    // came from combined selection:
+                                    // drop both records so nothing
+                                    // re-pins it behind the user.
                                     withClash {
                                         patchSelector(names[it.index], "")
                                     }
 
                                     state.fixed = ""
+                                    uiStore.clearAutoPinFor(
+                                        activeProfileUuid, names[it.index]
+                                    )
+                                    syncManualPin(names[it.index], null)
                                 } else {
                                     withClash {
                                         patchSelector(names[it.index], it.name)
@@ -485,6 +708,14 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
                                     state.fixed = it.name
                                     state.now = it.name
+
+                                    // Manual pin: persist across
+                                    // restarts, and combined
+                                    // selection must not override it.
+                                    uiStore.clearAutoPinFor(
+                                        activeProfileUuid, names[it.index]
+                                    )
+                                    syncManualPin(names[it.index], it.name)
                                 }
 
                                 design.requestRedrawVisible()
@@ -517,14 +748,20 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                             launch {
                                 testingIndices.add(it.index)
 
+                                // Freeze the pre-test order for the
+                                // whole round (see frozenOrders).
+                                freezeOrder(it.index, "delay")
+
                                 // While testing, keep a stable order:
                                 // progressive reloads must not sort by
-                                // delay or the list jumps around.
-                                val pollingSort = if (uiStore.proxySort == ProxySort.Delay) {
-                                    ProxySort.Default
-                                } else {
-                                    uiStore.proxySort
-                                }
+                                // fresh delays or the list jumps
+                                // around. Name order is stable.
+                                val pollingSort =
+                                    if (uiStore.proxySortMode == ProxySortMode.Name) {
+                                        ProxySortMode.Name
+                                    } else {
+                                        ProxySortMode.Default
+                                    }
 
                                 // Refresh while testing so finished
                                 // proxies show their delay immediately
@@ -551,6 +788,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     polling.cancel()
 
                                     testingIndices.remove(it.index)
+                                    unfreezeOrder(it.index, "delay")
 
                                     // No freshness bookkeeping needed
                                     // here: the kernel stamps every
@@ -559,17 +797,50 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     // auto test reads those times
                                     // (shared across groups).
 
-                                    // Only a manual test re-sorts (and
-                                    // persists the sort mode); automatic
-                                    // rounds keep the current order.
-                                    val finalSort = if (it.manual && uiStore.proxyAutoSortByDelay) {
-                                        uiStore.proxySort = ProxySort.Delay
+                                    // Only a manual test re-sorts;
+                                    // automatic rounds keep the
+                                    // current order. With auto-sort
+                                    // on, a manual test switches to
+                                    // delay sort as before, unless the
+                                    // user picked a speed-based mode
+                                    // (combined / pinned+combined /
+                                    // real speed), which a delay test
+                                    // must not silently replace.
+                                    val finalSort = if (it.manual &&
+                                        uiStore.proxyAutoSortByDelay
+                                    ) {
+                                        when (uiStore.proxySortMode) {
+                                            ProxySortMode.Combined,
+                                            ProxySortMode.PinnedCombined,
+                                            ProxySortMode.Speed ->
+                                                uiStore.proxySortMode
+                                            else -> {
+                                                uiStore.proxySortMode =
+                                                    ProxySortMode.Delay
 
-                                        ProxySort.Delay
+                                                ProxySortMode.Delay
+                                            }
+                                        }
                                     } else if (it.manual) {
                                         null
                                     } else {
-                                        pollingSort
+                                        // Automatic rounds do not
+                                        // re-sort by delay (keep the
+                                        // configured order as before),
+                                        // but a speed-based mode must
+                                        // not fall back to configured
+                                        // order after every auto round:
+                                        // the frozen order held during
+                                        // the test, so sorting once
+                                        // now is the unified re-sort.
+                                        when (uiStore.proxySortMode) {
+                                            ProxySortMode.Combined,
+                                            ProxySortMode.PinnedCombined,
+                                            ProxySortMode.Speed,
+                                            ProxySortMode.Name ->
+                                                uiStore.proxySortMode
+                                            else -> pollingSort
+                                        }
                                     }
 
                                     design.requests.send(
@@ -599,6 +870,10 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                             )
                                         }
                                     }
+
+                                    // Fresh delays may change the
+                                    // combined best of this group.
+                                    evaluateCombined(it.index)
                                 }
                             }
                         }
@@ -626,11 +901,45 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     design.requests.send(
                                         ProxyDesign.Request.Reload(it.index)
                                     )
+
+                                    evaluateCombined(it.index)
                                 }
                             }
                         }
                         is ProxyDesign.Request.SetDialerProxy -> {
                             chooseDialerProxy(design, it.name)
+                        }
+                        is ProxyDesign.Request.SearchChanged -> {
+                            searchQuery = it.query.trim()
+
+                            design.requests.trySend(
+                                ProxyDesign.Request.Reload(design.currentPageIndex)
+                            )
+                        }
+                        is ProxyDesign.Request.EditManualPinned -> {
+                            editManualPinned(it.index)
+                        }
+                        ProxyDesign.Request.SpeedTestAll -> {
+                            startSpeedTestBatch(onlyMissing = false)
+                        }
+                        ProxyDesign.Request.SpeedTestMissing -> {
+                            startSpeedTestBatch(onlyMissing = true)
+                        }
+                        ProxyDesign.Request.SpeedTestSource -> {
+                            showSpeedTestSourceDialog()
+                        }
+                        ProxyDesign.Request.SpeedTestDuration -> {
+                            showSpeedTestDurationDialog()
+                        }
+                        ProxyDesign.Request.SpeedTestProgress -> {
+                            showSpeedProgressDialog()
+                        }
+                        is ProxyDesign.Request.CombinedSelect -> {
+                            if (it.enabled) {
+                                evaluateCombined(design.currentPageIndex)
+                            } else {
+                                releaseAutoPins()
+                            }
                         }
                         is ProxyDesign.Request.PatchMode -> {
                             design.showModeSwitchTips()
@@ -648,6 +957,1257 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             }
         }
     }
+    // Merge persisted delays into queried proxies (kernel history
+    // is lost on profile switch). Member version of the Reload
+    // handler's merge, for candidate collection and evaluation.
+    private fun mergeDelayCacheMember(proxies: List<Proxy>): List<Proxy> {
+        val uuid = activeUuidRef
+
+        if (uuid.isNullOrEmpty())
+            return proxies
+
+        val cache = uiStore.proxyDelayCacheFor(uuid)
+
+        return proxies.map { proxy ->
+            if (proxy.tested) {
+                proxy
+            } else {
+                cache[proxy.name]?.let { entry ->
+                    proxy.copy(
+                        delay = entry.delay,
+                        tested = true,
+                        lastTestAt = entry.lastTestAt
+                    )
+                } ?: proxy
+            }
+        }
+    }
+
+    // Display name with flag prefix for dialogs/lists; the real
+    // name is never changed.
+    private fun flaggedName(name: String): String {
+        val overrides = uiStore.flagOverridesFor(activeUuidRef)
+
+        return ProxyFlags.displayName(
+            name, overrides[name], uiStore.autoFlagFor(activeUuidRef)
+        )
+    }
+
+    // "延迟 · 速度 · 协议" suffix for list rows; speed only when
+    // a result exists.
+    private fun nodeMetaText(proxy: Proxy): String {
+        val delay = when {
+            !proxy.tested -> "未测"
+            proxy.delay >= 65535 -> "超时"
+            else -> "${proxy.delay} ms"
+        }
+        val speed = uiStore.proxySpeedFor(activeUuidRef, proxy.name)
+            ?.let {
+                String.format(Locale.US, "%.1f MB/s", it.mbps)
+            }
+        val parts = mutableListOf(delay)
+
+        if (speed != null)
+            parts.add(speed)
+
+        parts.add(proxy.type)
+
+        return parts.joinToString(" · ")
+    }
+
+    // ---- Manual pin persistence (url-test / fallback) ----
+
+    private val overrideJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    // Serializes the read-modify-write below so two quick pin
+    // taps cannot lose each other's entry or collide on the tmp
+    // file.
+    private val manualPinMutex = Mutex()
+
+    // Persist or clear a manual pin in the persist override
+    // (pinned-proxies, group -> proxy), which rides along in the
+    // WebDAV backup. Written straight to override.json instead of
+    // patchOverride: that broadcasts a config reload, which would
+    // clear the kernel fixed state (and delay history) on every
+    // pin tap. The pin itself is applied via patchSelector, so no
+    // reload is needed for it to take effect.
+    private fun syncManualPin(group: String, proxy: String?) {
+        launch {
+            manualPinMutex.withLock {
+            try {
+                val file = File(filesDir, "clash/override.json")
+                val current = try {
+                    if (file.exists()) {
+                        overrideJson.decodeFromString(
+                            ConfigurationOverride.serializer(),
+                            file.readText()
+                        )
+                    } else {
+                        ConfigurationOverride()
+                    }
+                } catch (e: Exception) {
+                    // Unreadable override: do not clobber it with a
+                    // near-empty one just to store a pin.
+                    return@launch
+                }
+
+                val map = (current.app.pinnedProxies ?: emptyMap())
+                    .toMutableMap()
+
+                if (proxy == null) {
+                    map.remove(group)
+                } else {
+                    map[group] = proxy
+                }
+
+                current.app.pinnedProxies = map.ifEmpty { null }
+
+                file.parentFile?.mkdirs()
+                val tmp = File(file.parentFile, "override.json.tmp")
+                tmp.writeText(
+                    overrideJson.encodeToString(
+                        ConfigurationOverride.serializer(), current
+                    )
+                )
+                if (!tmp.renameTo(file)) {
+                    file.writeText(tmp.readText())
+                    tmp.delete()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Pin still applies for this session; persistence
+                // failure is not worth interrupting the user.
+            }
+            }
+        }
+    }
+
+    // Re-apply manual pins after a restart / config reload /
+    // profile switch. Groups or proxies absent from the current
+    // profile are skipped silently; a group already fixed to the
+    // target is left alone.
+    private fun replayPinnedProxies() {
+        launch {
+            try {
+                val pinned = withClash {
+                    queryOverride(Clash.OverrideSlot.Persist)
+                        .app.pinnedProxies ?: emptyMap()
+                }
+
+                if (pinned.isEmpty())
+                    return@launch
+
+                val allGroups = withClash { queryProxyGroupNames(false) }
+                var changed = false
+
+                for ((groupName, proxyName) in pinned) {
+                    if (groupName !in allGroups)
+                        continue
+
+                    val group = withClash {
+                        queryProxyGroup(groupName, ProxySort.Default)
+                    }
+
+                    if (group.type != "URLTest" && group.type != "Fallback")
+                        continue
+
+                    if (group.fixed == proxyName)
+                        continue
+
+                    if (group.proxies.none { it.name == proxyName })
+                        continue
+
+                    if (withClash { patchSelector(groupName, proxyName) })
+                        changed = true
+                }
+
+                if (changed)
+                    designRef?.requests?.trySend(ProxyDesign.Request.ReloadAll)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Clash not running yet etc.: pins replay on the
+                // next profile load / page entry.
+            }
+        }
+    }
+
+    // ---- Combined auto-selection ----
+
+    // Evaluate one group after a delay or speed test (or when the
+    // switch is turned on). Only the tested/displayed group is
+    // evaluated; nested groups wrapping the same nodes are picked
+    // up when they are displayed and tested, which keeps this
+    // from patching groups the user is not looking at.
+    private fun evaluateCombined(index: Int) {
+        if (!uiStore.proxyCombinedSelect)
+            return
+
+        if (index !in groupNamesRef.indices)
+            return
+
+        launch {
+            try {
+                val groupName = groupNamesRef[index]
+                val group = withClash {
+                    queryProxyGroup(groupName, ProxySort.Default)
+                }
+
+                if (group.type != "Selector" &&
+                    group.type != "URLTest" &&
+                    group.type != "Fallback"
+                ) {
+                    return@launch
+                }
+
+                // Manual pin wins, always: either recorded in the
+                // persist override, or a fixed node combined
+                // selection did not pin itself.
+                val manualPinned = withClash {
+                    queryOverride(Clash.OverrideSlot.Persist)
+                        .app.pinnedProxies ?: emptyMap()
+                }
+                val autoRecord = uiStore.autoPinFor(activeUuidRef, groupName)
+
+                if (groupName in manualPinned)
+                    return@launch
+
+                if (group.fixed.isNotEmpty() &&
+                    group.fixed != autoRecord?.node
+                ) {
+                    return@launch
+                }
+
+                val speedCache = uiStore.proxySpeedCacheFor(activeUuidRef)
+                val nodes = mergeDelayCacheMember(group.proxies)
+                    .filter { !it.keepsPosition() }
+                    .map { it.toRankNode(speedCache) }
+                val now = System.currentTimeMillis()
+                val best = ProxyRanking.combinedBest(nodes, now)
+                    ?: return@launch
+
+                // Whole group without known speed never pins:
+                // combinedBest already returns null then.
+                val currentName = if (group.type == "Selector") {
+                    group.now
+                } else {
+                    group.fixed.ifEmpty { group.now }
+                }
+                val current = nodes.firstOrNull { it.name == currentName }
+
+                // Current is a sub-group / built-in: respect that
+                // structure instead of yanking to a real node.
+                if (current == null)
+                    return@launch
+
+                if (best.name == currentName)
+                    return@launch
+
+                if (!ProxyRanking.clearlyBetter(current, best, nodes, now))
+                    return@launch
+
+                val lastSwitch = maxOf(
+                    autoRecord?.lastSwitchAt ?: 0L,
+                    combinedCooldownMemory[groupName] ?: 0L
+                )
+
+                if (now - lastSwitch < ProxyRanking.COMBINED_COOLDOWN_MS)
+                    return@launch
+
+                val switched = withClash {
+                    patchSelector(groupName, best.name)
+                }
+
+                if (!switched)
+                    return@launch
+
+                combinedCooldownMemory[groupName] = now
+                uiStore.setAutoPinFor(
+                    activeUuidRef,
+                    groupName,
+                    // Selector groups have no pin to release later;
+                    // only the cooldown time is recorded.
+                    if (group.type == "Selector") "" else best.name,
+                    now
+                )
+
+                designRef?.showToast(
+                    "综合选择：$groupName 已切到 ${best.name}",
+                    ToastDuration.Short
+                )
+                designRef?.requests?.trySend(ProxyDesign.Request.ReloadAll)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Evaluation is best-effort; a failed query must
+                // not break the test flow that triggered it.
+            }
+        }
+    }
+
+    // Turning combined selection off releases every auto-pin it
+    // made (manual pins stay). Selector groups keep their current
+    // node; there is nothing to un-select.
+    private fun releaseAutoPins() {
+        launch {
+            try {
+                val allGroups = withClash { queryProxyGroupNames(false) }
+                var changed = false
+
+                for (groupName in allGroups) {
+                    val record = uiStore.autoPinFor(activeUuidRef, groupName)
+                        ?: continue
+
+                    if (record.node.isEmpty()) {
+                        uiStore.clearAutoPinFor(activeUuidRef, groupName)
+                        continue
+                    }
+
+                    val group = withClash {
+                        queryProxyGroup(groupName, ProxySort.Default)
+                    }
+
+                    if (group.fixed == record.node) {
+                        if (withClash { patchSelector(groupName, "") })
+                            changed = true
+                    }
+
+                    uiStore.clearAutoPinFor(activeUuidRef, groupName)
+                }
+
+                if (changed) {
+                    designRef?.showToast(
+                        "已解除综合选择的自动钉住",
+                        ToastDuration.Short
+                    )
+                    designRef?.requests?.trySend(
+                        ProxyDesign.Request.ReloadAll
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+            }
+        }
+    }
+
+    // ---- Manual top-pin editor ----
+
+    // Long-pressed a group tab: choose which real proxies are
+    // top-pinned in that group and their order (up/down buttons;
+    // drag in a dialog list is fiddly and this is reliable).
+    // Saved per profile + group in UiStore (WebDAV via ui.xml).
+    private fun editManualPinned(index: Int) {
+        if (index !in groupNamesRef.indices)
+            return
+
+        val groupName = groupNamesRef[index]
+
+        launch {
+            try {
+                val group = withClash {
+                    queryProxyGroup(groupName, ProxySort.Default)
+                }
+                val realNodes = mergeDelayCacheMember(group.proxies)
+                    .filter { !it.keepsPosition() }
+
+                if (realNodes.isEmpty()) {
+                    designRef?.showToast(
+                        "这个组没有可置顶的节点",
+                        ToastDuration.Short
+                    )
+                    return@launch
+                }
+
+                val byName = realNodes.associateBy { it.name }
+                val pinned = uiStore.manualPinnedFor(activeUuidRef, groupName)
+                    .filter { it in byName }
+                    .toMutableList()
+
+                val density = resources.displayMetrics.density
+                fun dp(value: Int) = (value * density).toInt()
+
+                val layout = LinearLayout(this@ProxyActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(12), dp(20), dp(8))
+                }
+                val info = TextView(this@ProxyActivity).apply {
+                    text = buildString {
+                        append("勾选要置顶的节点，置顶段内按这里的顺序排")
+                        append("（「手动置顶+综合」排序时生效）；")
+                        append("置顶节点超时也不会被隐藏，任何排序方式都一样。")
+                        if (groupName.contains("全部节点") ||
+                            groupName.contains("所有节点")
+                        ) {
+                            append("\n注意：全部节点组保持配置顺序，置顶位置不生效，")
+                            append("但超时不隐藏仍然生效。")
+                        }
+                    }
+                    textSize = 14f
+                    setPadding(0, 0, 0, dp(12))
+                }
+                layout.addView(info)
+
+                val listLayout = LinearLayout(this@ProxyActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                layout.addView(listLayout)
+
+                fun rebuild() {
+                    listLayout.removeAllViews()
+
+                    fun row(proxy: Proxy, isPinned: Boolean, pinnedIndex: Int) {
+                        val rowLayout = LinearLayout(this@ProxyActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                            ).apply { bottomMargin = dp(4) }
+                        }
+                        rowLayout.addView(CheckBox(this@ProxyActivity).apply {
+                            isChecked = isPinned
+                            setOnCheckedChangeListener { _, checked ->
+                                if (checked) {
+                                    if (proxy.name !in pinned)
+                                        pinned.add(proxy.name)
+                                } else {
+                                    pinned.remove(proxy.name)
+                                }
+                                rebuild()
+                            }
+                        })
+                        rowLayout.addView(TextView(this@ProxyActivity).apply {
+                            text = "${flaggedName(proxy.name)}（${nodeMetaText(proxy)}）"
+                            textSize = 15f
+                            layoutParams = LinearLayout.LayoutParams(
+                                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                            )
+                        })
+                        if (isPinned) {
+                            rowLayout.addView(Button(this@ProxyActivity).apply {
+                                text = "↑"
+                                isAllCaps = false
+                                isEnabled = pinnedIndex > 0
+                                setOnClickListener {
+                                    val tmp = pinned[pinnedIndex - 1]
+                                    pinned[pinnedIndex - 1] = pinned[pinnedIndex]
+                                    pinned[pinnedIndex] = tmp
+                                    rebuild()
+                                }
+                            })
+                            rowLayout.addView(Button(this@ProxyActivity).apply {
+                                text = "↓"
+                                isAllCaps = false
+                                isEnabled = pinnedIndex < pinned.lastIndex
+                                setOnClickListener {
+                                    val tmp = pinned[pinnedIndex + 1]
+                                    pinned[pinnedIndex + 1] = pinned[pinnedIndex]
+                                    pinned[pinnedIndex] = tmp
+                                    rebuild()
+                                }
+                            })
+                        }
+                        listLayout.addView(rowLayout)
+                    }
+
+                    if (pinned.isNotEmpty()) {
+                        listLayout.addView(TextView(this@ProxyActivity).apply {
+                            text = "已置顶（按顺序）"
+                            textSize = 14f
+                            setPadding(0, dp(4), 0, dp(6))
+                        })
+                        pinned.forEachIndexed { i, name ->
+                            byName[name]?.let { row(it, true, i) }
+                        }
+                    }
+
+                    val rest = realNodes.filter { it.name !in pinned }
+                    if (rest.isNotEmpty()) {
+                        listLayout.addView(TextView(this@ProxyActivity).apply {
+                            text = "未置顶"
+                            textSize = 14f
+                            setPadding(0, dp(8), 0, dp(6))
+                        })
+                        rest.forEach { row(it, false, -1) }
+                    }
+                }
+
+                rebuild()
+
+                AlertDialog.Builder(this@ProxyActivity)
+                    .setTitle("手动置顶：$groupName")
+                    .setView(ScrollView(this@ProxyActivity).apply {
+                        addView(layout)
+                    })
+                    .setPositiveButton("保存") { _, _ ->
+                        uiStore.setManualPinnedFor(
+                            activeUuidRef, groupName, pinned.toList()
+                        )
+                        designRef?.requests?.trySend(
+                            ProxyDesign.Request.Reload(index)
+                        )
+                    }
+                    .setNeutralButton("清空置顶") { _, _ ->
+                        uiStore.setManualPinnedFor(
+                            activeUuidRef, groupName, emptyList()
+                        )
+                        designRef?.requests?.trySend(
+                            ProxyDesign.Request.Reload(index)
+                        )
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                designRef?.showToast(
+                    "读取节点失败：${e.javaClass.simpleName}: ${e.message}",
+                    ToastDuration.Long
+                )
+            }
+        }
+    }
+
+    // ---- Flag editor and node info ----
+
+    private fun showFlagEditor(name: String) {
+        val overrides = uiStore.flagOverridesFor(activeUuidRef)
+        val manual = overrides[name]
+        val detected = ProxyFlags.detect(name)
+        val detectedLabel = detected?.let {
+            "${ProxyFlags.flagEmoji(it)} ${ProxyFlags.region(it)?.label ?: it}"
+        } ?: "识别不到（落地查询下版支持）"
+        val currentLabel = when {
+            manual == ProxyFlags.NONE -> "不要旗（手动）"
+            manual != null ->
+                "${ProxyFlags.flagEmoji(manual)} " +
+                    "${ProxyFlags.region(manual)?.label ?: manual}（手动）"
+            else -> "自动：$detectedLabel"
+        }
+
+        val items = mutableListOf<String>()
+        val actions = mutableListOf<String?>()
+
+        items.add("恢复自动（当前自动识别：$detectedLabel）")
+        actions.add(null)
+        items.add("不要旗")
+        actions.add(ProxyFlags.NONE)
+
+        for (region in ProxyFlags.REGIONS) {
+            val mark = if (manual == region.code) "✓ " else ""
+            items.add("$mark${region.flag} ${region.label}")
+            actions.add(region.code)
+        }
+
+        showChoiceDialog(
+            title = "修改国旗",
+            info = "节点：$name\n当前：$currentLabel\n" +
+                "手动选择优先于自动识别，按订阅保存并进 WebDAV 备份；" +
+                "只改显示，真名不动。",
+            items = items,
+            negativeText = "取消",
+        ) { which ->
+            uiStore.setFlagOverrideFor(activeUuidRef, name, actions[which])
+            designRef?.requests?.trySend(ProxyDesign.Request.ReloadAll)
+        }
+    }
+
+    // Read-only node parameters. Basic facts come from the
+    // kernel; full parameters are parsed from the profile config
+    // (and provider cache files) because the kernel does not
+    // expose them. Sensitive values are masked; tapping a row
+    // copies the original value. The share link is only built
+    // when the user taps copy, and is never shown in full.
+    private fun showNodeInfo(name: String) {
+        launch {
+            try {
+                val groupNames = withClash { queryProxyGroupNames(false) }
+                var proxy: Proxy? = null
+
+                for (groupName in groupNames) {
+                    val group = withClash {
+                        queryProxyGroup(groupName, ProxySort.Default)
+                    }
+                    proxy = group.proxies.firstOrNull { it.name == name }
+                    if (proxy != null)
+                        break
+                }
+
+                val params = withContext(Dispatchers.IO) {
+                    loadNodeParams(name)
+                }
+                val speed = uiStore.proxySpeedFor(activeUuidRef, name)
+
+                val density = resources.displayMetrics.density
+                fun dp(value: Int) = (value * density).toInt()
+
+                val layout = LinearLayout(this@ProxyActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(12), dp(20), dp(8))
+                }
+
+                fun copyToClipboard(label: String, value: String) {
+                    val clipboard = getSystemService(
+                        android.content.ClipboardManager::class.java
+                    )
+                    clipboard?.setPrimaryClip(
+                        android.content.ClipData.newPlainText(label, value)
+                    )
+                    designRef?.let { design ->
+                        launch {
+                            design.showToast("已复制$label", ToastDuration.Short)
+                        }
+                    }
+                }
+
+                fun row(label: String, value: String, sensitive: Boolean = false) {
+                    val shown = if (sensitive) "••••••••（点开复制）" else value
+                    layout.addView(TextView(this@ProxyActivity).apply {
+                        text = "$label：$shown"
+                        textSize = 15f
+                        setPadding(0, dp(6), 0, dp(6))
+                        setOnClickListener { copyToClipboard(label, value) }
+                    })
+                }
+
+                row("名称", flaggedName(name))
+                if (proxy != null) {
+                    row("协议", proxy.type)
+                    row(
+                        "延迟",
+                        when {
+                            !proxy.tested -> "未测"
+                            proxy.delay >= 65535 -> "超时"
+                            else -> "${proxy.delay} ms"
+                        }
+                    )
+                    if (proxy.dialerProxy.isNotEmpty())
+                        row("前置", proxy.dialerProxy)
+                    if (proxy.providerName.isNotEmpty())
+                        row("来源", "订阅源 ${proxy.providerName}")
+                }
+                if (speed != null) {
+                    row(
+                        "真实速度",
+                        String.format(Locale.US, "%.2f MB/s", speed.mbps)
+                    )
+                }
+                // Exit-IP lookup arrives with the second batch;
+                // the row is reserved so the layout does not move.
+                row("落地 IP", "下版支持查询")
+
+                if (params == null) {
+                    layout.addView(TextView(this@ProxyActivity).apply {
+                        text = "\n订阅配置里没找到这个节点的完整参数" +
+                            "（可能是订阅源节点且缓存文件里也没有），" +
+                            "上面是能拿到的信息。"
+                        textSize = 14f
+                        setPadding(0, dp(8), 0, dp(8))
+                    })
+                } else {
+                    layout.addView(TextView(this@ProxyActivity).apply {
+                        text = "\n完整参数（点任意一行复制，敏感字段已打码）："
+                        textSize = 14f
+                        setPadding(0, dp(8), 0, dp(4))
+                    })
+
+                    val priority = listOf(
+                        "name", "type", "server", "port", "cipher",
+                        "network", "tls", "sni", "servername", "udp",
+                    )
+                    val orderedKeys = params.keys.sortedWith(
+                        compareBy<String> {
+                            priority.indexOf(it).takeIf { i -> i >= 0 }
+                                ?: Int.MAX_VALUE
+                        }.thenBy { it }
+                    )
+
+                    for (key in orderedKeys) {
+                        val value = params[key].orEmpty()
+
+                        if (value.isEmpty())
+                            continue
+
+                        row(
+                            key, value,
+                            sensitive = ProxyConfigParser.isSensitive(key)
+                        )
+                    }
+                }
+
+                val dialog = AlertDialog.Builder(this@ProxyActivity)
+                    .setTitle("节点信息")
+                    .setView(ScrollView(this@ProxyActivity).apply {
+                        addView(layout)
+                    })
+                    .setNegativeButton("关闭", null)
+                    .create()
+
+                if (params != null) {
+                    dialog.setButton(
+                        AlertDialog.BUTTON_POSITIVE, "复制分享链接"
+                    ) { _, _ ->
+                        val link = ProxyConfigParser.buildShareLink(params)
+
+                        if (link == null) {
+                            designRef?.let { design ->
+                                launch {
+                                    design.showToast(
+                                        "这个协议暂不支持生成分享链接",
+                                        ToastDuration.Long
+                                    )
+                                }
+                            }
+                        } else {
+                            copyToClipboard("分享链接（含凭据）", link)
+                        }
+                    }
+                    dialog.setButton(
+                        AlertDialog.BUTTON_NEUTRAL, "修改国旗"
+                    ) { _, _ ->
+                        showFlagEditor(name)
+                    }
+                }
+
+                dialog.show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                designRef?.showToast(
+                    "读取节点信息失败：${e.javaClass.simpleName}: ${e.message}",
+                    ToastDuration.Long
+                )
+            }
+        }
+    }
+
+    // Full parameters from files/imported/<uuid>/config.yaml,
+    // falling back to provider cache files under the same profile
+    // directory. File IO on the activity scope is small (one
+    // config read); provider files are capped to avoid scanning
+    // something huge.
+    private fun loadNodeParams(name: String): Map<String, String>? {
+        val uuid = activeUuidRef ?: return null
+        val profileDir = File(filesDir, "imported/$uuid")
+
+        val config = File(profileDir, "config.yaml")
+        if (config.exists()) {
+            ProxyConfigParser.parseProxyParams(config.readText(), name)
+                ?.let { return it }
+        }
+
+        val providersDir = File(profileDir, "providers")
+        if (providersDir.isDirectory) {
+            val files = providersDir.walkTopDown()
+                .filter { it.isFile && it.length() in 1..5_000_000 }
+                .take(50)
+
+            for (file in files) {
+                val text = runCatching { file.readText() }.getOrNull()
+                    ?: continue
+
+                ProxyConfigParser.parseProxyParams(text, name)
+                    ?.let { return it }
+            }
+        }
+
+        return null
+    }
+
+    // ---- Real speed test ----
+
+    private fun showSpeedTestSourceDialog() {
+        val current = SpeedTestSource.fromId(uiStore.proxySpeedTestSource)
+        val items = SpeedTestSource.values().map { source ->
+            val mark = if (source == current) "✓ " else ""
+            "$mark${source.label}（${source.note}）"
+        }
+
+        showChoiceDialog(
+            title = "测速源选择",
+            info = "真实下载测速用的文件来源。CF 节点测 CacheFly / Hetzner / " +
+                "Cloudflare 经常握手失败，推荐 Google 或 Firefox；" +
+                "测失败会自动换一个源重试一次。",
+            items = items,
+            negativeText = "取消",
+        ) { which ->
+            val source = SpeedTestSource.values()[which]
+            uiStore.proxySpeedTestSource = source.id
+            designRef?.let { design ->
+                launch {
+                    design.showToast(
+                        "测速源已设为 ${source.label}",
+                        ToastDuration.Short
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showSpeedTestDurationDialog() {
+        val options = listOf(5, 8, 12, 20)
+        val current = uiStore.proxySpeedTestDurationSecFor(activeUuidRef)
+        val profileLabel = activeNameRef?.takeIf { it.isNotEmpty() }
+            ?.let { "（订阅：$it）" } ?: "（本订阅）"
+        val items = options.map { sec ->
+            val mark = if (sec == current) "✓ " else ""
+            "$mark$sec 秒"
+        }
+
+        showChoiceDialog(
+            title = "测速时长$profileLabel",
+            info = "每个节点下载这么久取峰值速度。时间越长越准，" +
+                "流量也越多；家宽/流量紧的订阅建议选短一点。",
+            items = items,
+            negativeText = "取消",
+        ) { which ->
+            uiStore.setProxySpeedTestDurationSecFor(
+                activeUuidRef, options[which]
+            )
+            designRef?.let { design ->
+                launch {
+                    design.showToast(
+                        "测速时长已设为 ${options[which]} 秒",
+                        ToastDuration.Short
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startSpeedTestSingle(name: String) {
+        val design = designRef ?: return
+
+        if (speedRun?.finished == false) {
+            showSpeedProgressDialog()
+            return
+        }
+
+        val index = design.currentPageIndex
+        val groupName = groupNamesRef.getOrNull(index) ?: ""
+
+        runSpeedTests(index, groupName, listOf(name), single = true)
+    }
+
+    // Batch: current group, only delay-alive real nodes, nested
+    // sub-groups expanded to leaf nodes and de-duplicated,
+    // built-ins skipped. Confirms node count and rough traffic
+    // before starting.
+    private fun startSpeedTestBatch(onlyMissing: Boolean) {
+        val design = designRef ?: return
+
+        if (speedRun?.finished == false) {
+            showSpeedProgressDialog()
+            return
+        }
+
+        val index = design.currentPageIndex
+        val groupName = groupNamesRef.getOrNull(index) ?: return
+
+        launch {
+            try {
+                val candidates = collectSpeedCandidates(groupName)
+                val speedCache = uiStore.proxySpeedCacheFor(activeUuidRef)
+                val targets = if (onlyMissing) {
+                    candidates.filter { it !in speedCache }
+                } else {
+                    candidates
+                }
+
+                if (targets.isEmpty()) {
+                    design.showToast(
+                        if (onlyMissing) {
+                            "没有需要测的节点（延迟通的节点都有速度结果了）"
+                        } else {
+                            "这个组没有延迟通的真节点可测，先测一下延迟"
+                        },
+                        ToastDuration.Long
+                    )
+                    return@launch
+                }
+
+                val source = SpeedTestSource.fromId(uiStore.proxySpeedTestSource)
+                val duration = uiStore.proxySpeedTestDurationSecFor(activeUuidRef)
+                // Rough traffic estimate at an assumed average
+                // 5 MB/s; fast nodes use more, slow ones less, and
+                // a failed node retries once on the fallback source.
+                val estimateMb = targets.size * duration * 5
+                val estimateText = if (estimateMb >= 1024) {
+                    String.format(Locale.US, "约 %.1f GB", estimateMb / 1024.0)
+                } else {
+                    "约 $estimateMb MB"
+                }
+
+                AlertDialog.Builder(this@ProxyActivity)
+                    .setTitle("真实速度测速")
+                    .setMessage(
+                        "组：$groupName\n" +
+                            "节点：${targets.size} 个（只测延迟通的真节点，" +
+                            "子分组已展开去重）\n" +
+                            "测速源：${source.label}（${source.note}）\n" +
+                            "每节点：$duration 秒，逐个测不并发\n" +
+                            "预计流量：$estimateText" +
+                            "（按平均 5 MB/s 估算，实际看节点速度）\n" +
+                            "预计耗时：约 ${targets.size * duration} 秒" +
+                            "（失败换源重试会更久）"
+                    )
+                    .setPositiveButton("开始测速") { _, _ ->
+                        runSpeedTests(index, groupName, targets, single = false)
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                design.showToast(
+                    "准备测速失败：${e.javaClass.simpleName}: ${e.message}",
+                    ToastDuration.Long
+                )
+            }
+        }
+    }
+
+    private suspend fun collectSpeedCandidates(groupName: String): List<String> {
+        val result = mutableListOf<String>()
+        val seenNodes = mutableSetOf<String>()
+        val seenGroups = mutableSetOf<String>()
+
+        suspend fun walk(name: String) {
+            if (!seenGroups.add(name))
+                return
+
+            val group = withClash {
+                queryProxyGroup(name, ProxySort.Default)
+            }
+
+            for (proxy in mergeDelayCacheMember(group.proxies)) {
+                when {
+                    proxy.isGroup -> walk(proxy.name)
+                    proxy.keepsPosition() -> Unit
+                    // Only delay-alive real nodes: a node that
+                    // cannot even answer the delay test would just
+                    // burn the whole download window failing.
+                    proxy.tested && proxy.delay < 65535 -> {
+                        if (seenNodes.add(proxy.name))
+                            result.add(proxy.name)
+                    }
+                }
+            }
+        }
+
+        walk(groupName)
+
+        return result
+    }
+
+    private fun runSpeedTests(
+        index: Int,
+        groupName: String,
+        targets: List<String>,
+        single: Boolean,
+    ) {
+        val design = designRef ?: return
+        val run = SpeedRun(index, groupName, activeUuidRef, targets.size, single)
+        val source = SpeedTestSource.fromId(uiStore.proxySpeedTestSource)
+        val duration = uiStore.proxySpeedTestDurationSecFor(activeUuidRef)
+
+        speedRun = run
+        design.setSpeedTesting(true)
+        freezeOrder(index, "speed")
+        showSpeedProgressDialog()
+
+        speedJob = launch {
+            try {
+                for (name in targets) {
+                    if (!clashRunning) {
+                        run.note = "Clash 已停止，测速取消"
+                        run.cancelled = true
+                        break
+                    }
+
+                    run.currentName = name
+                    run.currentMbps = 0.0
+                    run.peakMbps = 0.0
+                    run.note = ""
+                    updateSpeedDialog()
+
+                    val outcome = runSpeedTestWithFallback(
+                        name, source, duration,
+                        onProgress = { state ->
+                            run.currentMbps = state.currentMBps
+                            run.peakMbps = state.peakMBps
+                            updateSpeedDialog()
+                        },
+                        onFallback = { from, to ->
+                            run.note = "${from.label} 失败，换 ${to.label} 重试…"
+                            updateSpeedDialog()
+                        }
+                    )
+
+                    if (!clashRunning) {
+                        run.note = "Clash 已停止，测速取消"
+                        run.cancelled = true
+                        break
+                    }
+
+                    run.done++
+
+                    if (outcome.state.succeeded) {
+                        run.success++
+                        speedFailures.remove(name)
+                        uiStore.recordProxySpeed(
+                            run.profileUuid, name, outcome.state.peakMBps
+                        )
+                    } else {
+                        val reason = speedTestErrorText(outcome.state)
+                        run.failures.add(name to reason)
+                        speedFailures[name] = reason
+                    }
+
+                    // Show each finished node's speed on its card
+                    // right away, in configured order so the list
+                    // does not jump around mid-batch.
+                    design.requests.trySend(
+                        ProxyDesign.Request.Reload(index, ProxySortMode.Default)
+                    )
+                    updateSpeedDialog()
+                }
+            } catch (e: CancellationException) {
+                // Stop button / profile switch / leaving the page.
+                // The in-flight node records nothing; finished
+                // nodes keep their results.
+                run.cancelled = true
+            } catch (e: Throwable) {
+                run.note = "测速出错：${e.javaClass.simpleName}: ${e.message}"
+            } finally {
+                run.finished = true
+                unfreezeOrder(index, "speed")
+                design.setSpeedTesting(false)
+                design.requests.trySend(ProxyDesign.Request.Reload(index))
+                updateSpeedDialog()
+
+                if (speedDialog?.isShowing != true) {
+                    // NonCancellable: after a stop/profile-switch
+                    // cancellation a plain suspend call here would
+                    // throw before the toast ever shows.
+                    withContext(NonCancellable) {
+                        design.showToast(
+                            speedSummaryText(run), ToastDuration.Long
+                        )
+                    }
+                }
+
+                if (!run.cancelled)
+                    evaluateCombined(index)
+            }
+        }
+    }
+
+    private fun speedSummaryText(run: SpeedRun): String {
+        val head = when {
+            run.cancelled -> "速度测速已停止"
+            run.single && run.success == 1 -> "测速完成"
+            else -> "速度测速完成"
+        }
+        val counts = "成功 ${run.success} 个，失败 ${run.failures.size} 个" +
+            if (run.done < run.total) "，未测 ${run.total - run.done} 个" else ""
+
+        return "$head：$counts"
+    }
+
+    // Progress dialog: current node, x/y, live speed, and a red
+    // capsule stop button at the top right. Closing the dialog
+    // (or swipe-back) leaves the test running in background; the
+    // menu entry reopens this dialog.
+    private fun showSpeedProgressDialog() {
+        val run = speedRun ?: return
+
+        if (speedDialog?.isShowing == true) {
+            updateSpeedDialog()
+            return
+        }
+
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
+        val stopButton = Button(this).apply {
+            text = "停止"
+            textSize = 14f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.rgb(0xE5, 0x39, 0x35))
+            }
+            minHeight = dp(36)
+            setPadding(dp(18), dp(4), dp(18), dp(4))
+            setOnClickListener {
+                // Immediate feedback; the download itself is
+                // cancelled through the coroutine, which cancels
+                // the kernel download even mid-read.
+                run.stopping = true
+                text = "正在停止…"
+                isEnabled = false
+                updateSpeedDialog()
+                speedJob?.cancel()
+            }
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(this@ProxyActivity).apply {
+                text = if (run.single) "真实速度测速" else "真实速度测速：${run.groupName}"
+                textSize = 18f
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
+            })
+            addView(stopButton)
+        }
+
+        val body = TextView(this).apply {
+            textSize = 15f
+            setPadding(0, dp(12), 0, 0)
+        }
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+            addView(header)
+            addView(body)
+        }
+
+        speedDialogText = body
+        speedDialogStop = stopButton
+
+        val dialog = AlertDialog.Builder(this)
+            .setView(ScrollView(this).apply { addView(layout) })
+            .setNegativeButton("关闭", null)
+            .create()
+
+        dialog.setOnDismissListener {
+            if (speedDialog === dialog) {
+                speedDialog = null
+                speedDialogText = null
+                speedDialogStop = null
+            }
+        }
+
+        speedDialog = dialog
+        dialog.show()
+        updateSpeedDialog()
+    }
+
+    private fun updateSpeedDialog() {
+        val run = speedRun ?: return
+        val body = speedDialogText ?: return
+
+        runOnUiThread {
+            if (speedDialogText !== body)
+                return@runOnUiThread
+
+            speedDialogStop?.visibility =
+                if (run.finished) android.view.View.GONE
+                else android.view.View.VISIBLE
+
+            body.text = if (!run.finished) {
+                buildString {
+                    append("正在测：${run.currentName}\n")
+                    append("进度：${run.done}/${run.total}")
+                    append("（成功 ${run.success}，失败 ${run.failures.size}）\n")
+                    append(
+                        String.format(
+                            Locale.US,
+                            "实时速度：%.2f MB/s（峰值 %.2f MB/s）",
+                            run.currentMbps, run.peakMbps
+                        )
+                    )
+                    if (run.note.isNotEmpty())
+                        append("\n${run.note}")
+                    if (run.stopping)
+                        append("\n正在停止…")
+                    append("\n\n关掉这个弹窗测速会在后台继续，")
+                    append("菜单里点「速度测速中…」可以再打开。")
+                }
+            } else {
+                buildString {
+                    append(speedSummaryText(run))
+                    if (run.note.isNotEmpty())
+                        append("\n${run.note}")
+                    if (run.failures.isNotEmpty()) {
+                        append("\n\n失败原因：")
+                        run.failures.take(30).forEach { (name, reason) ->
+                            append("\n· $name：$reason")
+                        }
+                        if (run.failures.size > 30)
+                            append("\n…等共 ${run.failures.size} 个")
+                    }
+                    append("\n\n取消或失败的节点保留原来的速度结果。")
+                }
+            }
+        }
+    }
+
+    // Card speed labels for one group: stored result colored by
+    // ratio to the group's fastest, faded when older than 7 days,
+    // em dash for a session failure with no stored result.
+    private fun buildSpeedDisplays(
+        proxies: List<Proxy>,
+        speedCache: Map<String, SpeedCacheEntry>,
+    ): Map<String, SpeedDisplay> {
+        val real = proxies.filter { !it.keepsPosition() }
+        val fastest = real.mapNotNull { speedCache[it.name]?.mbps }
+            .maxOrNull() ?: 0.0
+        val now = System.currentTimeMillis()
+        val result = mutableMapOf<String, SpeedDisplay>()
+
+        for (proxy in real) {
+            val entry = speedCache[proxy.name]
+
+            if (entry == null) {
+                if (proxy.name in speedFailures) {
+                    result[proxy.name] = SpeedDisplay(
+                        text = "—",
+                        color = Color.rgb(0x9E, 0x9E, 0x9E),
+                    )
+                }
+                continue
+            }
+
+            val ratio = if (fastest > 0) entry.mbps / fastest else 0.0
+            val color = when {
+                ratio >= 0.7 -> Color.rgb(0x43, 0xA0, 0x47)
+                ratio >= 0.4 -> Color.rgb(0xC0, 0xCA, 0x33)
+                ratio >= 0.2 -> Color.rgb(0xFB, 0x8C, 0x00)
+                else -> Color.rgb(0xE5, 0x39, 0x35)
+            }
+            val stale = now - entry.lastTestAt > ProxyRanking.SPEED_FRESH_MS
+            val text = when {
+                entry.mbps >= 100 ->
+                    String.format(Locale.US, "%.0f MB/s", entry.mbps)
+                entry.mbps >= 10 ->
+                    String.format(Locale.US, "%.1f MB/s", entry.mbps)
+                else ->
+                    String.format(Locale.US, "%.2f MB/s", entry.mbps)
+            }
+
+            result[proxy.name] = SpeedDisplay(
+                text = text,
+                color = color,
+                alpha = if (stale) 110 else 255,
+            )
+        }
+
+        return result
+    }
+
     // Long-pressed a proxy card: offer a chain front, either a
     // policy group or a single proxy. Membership and delays come
     // from the live kernel, so provider members are accounted for
@@ -664,6 +2224,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 val groupSet = groupNames.toSet()
                 val members = mutableMapOf<String, List<String>>()
                 val nowByGroup = mutableMapOf<String, String>()
+                val typeByGroup = mutableMapOf<String, String>()
                 val proxiesByName = mutableMapOf<String, Proxy>()
 
                 for (groupName in groupNames) {
@@ -672,6 +2233,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     }
                     members[groupName] = group.proxies.map { it.name }
                     nowByGroup[groupName] = group.now
+                    typeByGroup[groupName] = group.type
                     group.proxies.forEach { proxy ->
                         proxiesByName.getOrPut(proxy.name) { proxy }
                     }
@@ -741,32 +2303,45 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         }.thenBy { it.delay }.thenBy { it.name }
                     )
 
-                fun delayText(proxy: Proxy): String = when {
-                    !proxy.tested -> ""
-                    proxy.delay >= 65535 -> "（超时）"
-                    else -> "（${proxy.delay} ms）"
+                // Meta of a group row is its current leaf node's
+                // shared delay/speed, same as the sub-group card.
+                fun leafProxyOf(groupName: String): Proxy? {
+                    var leaf = nowByGroup[groupName].orEmpty()
+                    val seen = mutableSetOf<String>()
+
+                    while (leaf in groupSet && seen.add(leaf)) {
+                        leaf = nowByGroup[leaf].orEmpty()
+                    }
+
+                    return proxiesByName[leaf]
                 }
 
                 val groupItems = groupCandidates.map { groupName ->
                     val mark = if (groupName == current) "✓ " else ""
                     val now = nowByGroup[groupName].orEmpty()
-                    val label = if (now.isEmpty()) {
-                        "$mark$groupName"
+                    val leaf = leafProxyOf(groupName)
+                    val meta = if (leaf != null) {
+                        "（${nodeMetaText(leaf)} · ${typeByGroup[groupName] ?: ""}）"
                     } else {
-                        "$mark$groupName（当前：$now）"
+                        ""
+                    }
+                    val label = if (now.isEmpty()) {
+                        "$mark$groupName$meta"
+                    } else {
+                        "$mark$groupName（当前：${flaggedName(now)}）$meta"
                     }
                     DialerChoice(label, groupName)
                 }
                 val nodeItems = nodeCandidates.map { proxy ->
                     val mark = if (proxy.name == current) "✓ " else ""
                     DialerChoice(
-                        "$mark${proxy.name}${delayText(proxy)}",
+                        "$mark${flaggedName(proxy.name)}（${nodeMetaText(proxy)}）",
                         proxy.name,
                     )
                 }
 
                 val info = buildString {
-                    append("节点：$node\n")
+                    append("节点：${flaggedName(node)}\n")
                     append("选一个前置策略组或单个节点，这个节点会套着它出去，")
                     append("设置永久保存、切订阅保留。")
                     if (providerExcluded > 0) {
@@ -784,6 +2359,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     },
                     groupItems = groupItems,
                     nodeItems = nodeItems,
+                    onSpeedTest = { startSpeedTestSingle(node) },
+                    onNodeInfo = { showNodeInfo(node) },
+                    onEditFlag = { showFlagEditor(node) },
                 ) { front ->
                     applyDialerProxy(design, node, front)
                 }
@@ -818,6 +2396,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 // service reloads the config; give it a beat, then
                 // refresh the cards so the ⛓ marker updates.
                 delay(800)
+                // Config reload cleared kernel fixed state;
+                // restore manual pins.
+                replayPinnedProxies()
                 design.requests.trySend(ProxyDesign.Request.ReloadAll)
                 design.showToast(
                     if (front == null) {
@@ -850,6 +2431,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         noneLabel: String,
         groupItems: List<DialerChoice>,
         nodeItems: List<DialerChoice>,
+        onSpeedTest: () -> Unit,
+        onNodeInfo: () -> Unit,
+        onEditFlag: () -> Unit,
         onPick: (String?) -> Unit,
     ) {
         val density = resources.displayMetrics.density
@@ -912,6 +2496,36 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
         fun rebuild(query: String) {
             listLayout.removeAllViews()
+
+            // Per-node entries merged into this one long-press
+            // menu, always on top (no new gesture, no stacked
+            // dialogs): real speed test, node info, flag edit.
+            fun topButton(label: String, action: () -> Unit) =
+                Button(this).apply {
+                    text = label
+                    textSize = 15f
+                    isAllCaps = false
+                    minHeight = dp(52)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                    ).apply { marginEnd = dp(8) }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        action()
+                    }
+                }
+
+            listLayout.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+                addView(topButton("测真实速度", onSpeedTest))
+                addView(topButton("查看节点具体信息", onNodeInfo))
+                addView(topButton("修改国旗", onEditFlag))
+            })
 
             // "No front" stays reachable whatever the search says.
             listLayout.addView(choiceButton(noneLabel, null))
@@ -1015,26 +2629,66 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
 }
 
-/**
- * Stable-sorts real proxies by delay within the slots they already
- * occupy, leaving nested groups at their configured positions. A list
- * of only groups therefore keeps the configured order unchanged, and
- * equal delays (untested / timed out) keep their relative order.
- */
 // Nested groups and built-in pseudo proxies (DIRECT / REJECT / PASS
-// etc.) are not real nodes: they keep their configured positions during
-// delay sorting and are never hidden by the hide-timeout filter
+// etc.) are not real nodes: they keep their configured positions
+// during sorting and are never hidden by the hide-timeout filter
 // (REJECT would always look timed out).
 private fun Proxy.keepsPosition(): Boolean = isGroup || type in setOf(
     "Direct", "Reject", "RejectDrop", "Compatible",
     "Pass", "PassRule", "Rematch", "Dns",
 )
 
-private fun sortByDelayKeepingGroups(proxies: List<Proxy>): List<Proxy> {
-    val sorted = proxies.filter { !it.keepsPosition() }.sortedBy { it.delay }
+private fun Proxy.toRankNode(
+    speedCache: Map<String, SpeedCacheEntry>
+): RankNode {
+    val speed = speedCache[name]
+
+    return RankNode(
+        name = name,
+        delay = delay,
+        tested = tested,
+        speedMbps = speed?.mbps,
+        speedAt = speed?.lastTestAt ?: 0,
+    )
+}
+
+// Sorts real proxies by [mode] within the slots they already
+// occupy, leaving nested groups and built-ins at their configured
+// positions. Manual top-pins in PinnedCombined mode are the one
+// exception: they form a segment at the very front in list order,
+// and the rest slot-sorts combined behind them.
+private fun sortKeepingGroups(
+    proxies: List<Proxy>,
+    mode: ProxySortMode,
+    pinned: List<String>,
+    speedCache: Map<String, SpeedCacheEntry>,
+): List<Proxy> {
+    val now = System.currentTimeMillis()
+
+    if (mode == ProxySortMode.PinnedCombined && pinned.isNotEmpty()) {
+        val byName = proxies.associateBy { it.name }
+        val pinnedProxies = pinned.mapNotNull { byName[it] }
+            .filter { !it.keepsPosition() }
+        val pinnedNames = pinnedProxies.map { it.name }.toSet()
+        val rest = proxies.filter { it.name !in pinnedNames }
+
+        return pinnedProxies + sortKeepingGroups(
+            rest, ProxySortMode.Combined, emptyList(), speedCache
+        )
+    }
+
+    val real = proxies.filter { !it.keepsPosition() }
+    val orderedNames = ProxyRanking.sortNodes(
+        mode, real.map { it.toRankNode(speedCache) }, pinned, now
+    ).map { it.name }
+    val byName = real.associateBy { it.name }
     var next = 0
 
     return proxies.map { proxy ->
-        if (proxy.keepsPosition()) proxy else sorted[next++]
+        if (proxy.keepsPosition()) {
+            proxy
+        } else {
+            byName[orderedNames[next++]] ?: proxy
+        }
     }
 }

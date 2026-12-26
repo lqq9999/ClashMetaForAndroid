@@ -10,6 +10,15 @@ import com.github.kr328.clash.design.model.ProxyState
 import kotlin.math.absoluteValue
 import kotlin.math.max
 
+// Real-speed label for one card, computed by the activity from
+// the stored speed cache (text, ratio color, stale fade). Empty
+// text means no result to show; a failed test shows an em dash.
+data class SpeedDisplay(
+    val text: String = "",
+    val color: Int = 0,
+    val alpha: Int = 255,
+)
+
 class ProxyViewState(
     val config: ProxyViewConfig,
     // Var so a refresh with the same proxies in the same order can
@@ -29,6 +38,9 @@ class ProxyViewState(
     var delayText: String = ""
     // Pinned in a url-test/fallback group (shown with a pin marker).
     var pinned: Boolean = false
+    // Manually top-pinned in this group (subtitle marker).
+    var topPinned: Boolean = false
+    var speed: SpeedDisplay = SpeedDisplay()
     var delayColor: Int = config.unselectedControl
     var background: Int = config.unselectedBackground
     var controls: Int = config.unselectedControl
@@ -67,11 +79,12 @@ class ProxyViewState(
             title = proxy.title
             // Chain front marker first, so it stays visible
             // even when the subtitle is truncated on narrow cards.
-            subtitle = if (proxy.dialerProxy.isNotEmpty()) {
+            val base = if (proxy.dialerProxy.isNotEmpty()) {
                 "⛓${proxy.dialerProxy} · ${proxy.subtitle}"
             } else {
                 proxy.subtitle
             }
+            subtitle = if (topPinned) "⬆置顶 · $base" else base
         }
 
         if (delay != proxy.delay || delayType != proxy.type ||

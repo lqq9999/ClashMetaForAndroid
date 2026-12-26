@@ -162,6 +162,24 @@ object Clash {
         return Bridge.nativeCloseConnectionsByHost(host, destinationIP)
     }
 
+    // Real download speed test through one named proxy (provider
+    // proxies included, pass the leaf node name for sub-groups).
+    // One test at a time: start returns false while another test
+    // is running, progress and the final result are polled with
+    // querySpeedTest, cancel stops a hanging download at once.
+    fun startSpeedTest(name: String, url: String, durationSec: Int): Boolean {
+        return Bridge.nativeStartSpeedTest(name, url, durationSec)
+    }
+
+    fun querySpeedTest(): SpeedTestState {
+        return ConfigurationOverrideJson
+            .decodeFromString(SpeedTestState.serializer(), Bridge.nativeQuerySpeedTest())
+    }
+
+    fun cancelSpeedTest(): Boolean {
+        return Bridge.nativeCancelSpeedTest()
+    }
+
     fun fetchAndValid(
         path: File,
         url: String,

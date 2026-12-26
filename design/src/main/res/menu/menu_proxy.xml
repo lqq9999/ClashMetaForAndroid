@@ -10,6 +10,10 @@
                 android:id="@+id/hide_timeout"
                 android:checkable="true"
                 android:title="@string/hide_timeout" />
+            <item
+                android:id="@+id/auto_flag"
+                android:checkable="true"
+                android:title="@string/auto_flag" />
         </menu>
     </item>
     <item android:title="@string/mode">
@@ -46,6 +50,30 @@
             </group>
         </menu>
     </item>
+    <item android:title="@string/speed_test">
+        <menu>
+            <item
+                android:id="@+id/speed_test_running"
+                android:title="@string/speed_test_running"
+                android:visible="false" />
+            <item
+                android:id="@+id/speed_test_all"
+                android:title="@string/speed_test_all" />
+            <item
+                android:id="@+id/speed_test_missing"
+                android:title="@string/speed_test_missing" />
+            <item
+                android:id="@+id/speed_test_source"
+                android:title="@string/speed_test_source" />
+            <item
+                android:id="@+id/speed_test_duration"
+                android:title="@string/speed_test_duration" />
+        </menu>
+    </item>
+    <item
+        android:id="@+id/combined_select"
+        android:checkable="true"
+        android:title="@string/combined_select" />
     <item
         android:id="@+id/delay_test_settings"
         android:title="@string/delay_test_settings" />
@@ -61,14 +89,23 @@
         <menu>
             <group android:checkableBehavior="single">
                 <item
+                    android:id="@+id/sort_combined"
+                    android:title="@string/sort_combined" />
+                <item
+                    android:id="@+id/sort_pinned_combined"
+                    android:title="@string/sort_pinned_combined" />
+                <item
+                    android:id="@+id/delay"
+                    android:title="@string/delay" />
+                <item
+                    android:id="@+id/sort_speed"
+                    android:title="@string/sort_speed" />
+                <item
                     android:id="@+id/default_"
                     android:title="@string/default_" />
                 <item
                     android:id="@+id/name"
                     android:title="@string/name" />
-                <item
-                    android:id="@+id/delay"
-                    android:title="@string/delay" />
             </group>
         </menu>
     </item>
