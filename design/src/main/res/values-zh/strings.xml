@@ -282,12 +282,12 @@
     <string name="shortcut_start_long">启动 Clash 服务</string>
     <string name="shortcut_stop_short">停止 Clash</string>
     <string name="shortcut_stop_long">停止 Clash 服务</string>
-    <string name="delay_test_settings">测速设置</string>
+    <string name="delay_test_settings">测延迟设置</string>
     <string name="delay_test_url">测试链接</string>
     <string name="delay_test_url_hint">留空则用订阅自带的测试链接</string>
     <string name="delay_test_timeout_sec">超时（秒，1-30）</string>
-    <string name="delay_auto_test_interval">自动持续测速间隔</string>
-    <string name="delay_auto_test_interval_for_profile">自动持续测速间隔（订阅：%1$s）</string>
+    <string name="delay_auto_test_interval">自动持续测延迟间隔</string>
+    <string name="delay_auto_test_interval_for_profile">自动持续测延迟间隔（订阅：%1$s）</string>
     <string name="auto_test_off">关</string>
     <string name="auto_test_30s">每 30 秒</string>
     <string name="auto_test_1m">每 1 分钟</string>
@@ -296,8 +296,7 @@
     <string name="auto_test_30m">每 30 分钟</string>
     <string name="delay_timeout">超时</string>
     <string name="hide_timeout">隐藏超时节点</string>
-    <string name="auto_sort_by_delay">测完按延迟排序</string>
-    <string name="auto_test_on_enter">进入代理页自动测速</string>
+    <string name="auto_test_on_enter">进入代理页自动测延迟</string>
     <string name="tailscale">Tailscale</string>
     <string name="webdav_backup">WebDAV 备份</string>
     <string name="connections">实时请求</string>

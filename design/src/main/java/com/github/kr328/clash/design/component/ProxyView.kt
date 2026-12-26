@@ -148,8 +148,9 @@ class ProxyView(
 
         val delayWidth = state.rect.width()
 
-        // Real-speed label, drawn right-aligned on the subtitle
-        // line; the delay keeps its centered position.
+        // Real-speed label on the subtitle line, centered in the
+        // gap between the protocol (subtitle) and the delay column
+        // so its distance to both is equal.
         val speedText = state.speed.text
         val speedCount = paint.breakText(
             speedText,
@@ -180,6 +181,22 @@ class ProxyView(
                 )
             .coerceAtLeast(0f)
 
+        // Subtitle (protocol) must also leave room for the speed
+        // label plus the delay column, otherwise on narrow cards
+        // the gap is too small to center the speed equidistantly
+        // between protocol and delay.
+        val subtitleTextWidth = if (speedCount > 0) {
+            (width -
+                    state.config.layoutPadding * 2 -
+                    state.config.contentPadding * 2 -
+                    delayWidth -
+                    speedWidth -
+                    state.config.textMargin * 2
+                    ).coerceAtLeast(0f)
+        } else {
+            mainTextWidth
+        }
+
         // measure title text bounds
         val titleCount = paint.breakText(
             state.title,
@@ -192,7 +209,7 @@ class ProxyView(
         val subtitleCount = paint.breakText(
             state.subtitle,
             false,
-            mainTextWidth,
+            subtitleTextWidth,
             null,
         )
 
@@ -213,13 +230,20 @@ class ProxyView(
             drawText(state.delayText, 0, delayCount, x, y, paint)
         }
 
-        // draw real speed on the subtitle line, right-aligned
+        // draw real speed on the subtitle line, equidistant from
+        // the protocol text on its left and the delay on its right
         if (speedCount > 0) {
             paint.color = state.speed.color
             paint.alpha = state.speed.alpha
 
-            val x = width - state.config.layoutPadding -
-                    state.config.contentPadding - speedWidth
+            val subtitleWidth = paint.measureText(state.subtitle, 0, subtitleCount)
+            val gapLeft = state.config.layoutPadding +
+                    state.config.contentPadding + subtitleWidth
+            val gapRight = width - state.config.layoutPadding -
+                    state.config.contentPadding - delayWidth
+            // Always center in the gap: equal distance to the
+            // protocol on the left and the delay on the right.
+            val x = gapLeft + (gapRight - gapLeft - speedWidth) / 2f
             val y = state.config.layoutPadding +
                     (height - state.config.layoutPadding * 2) / 3f * 2 - textOffset
 

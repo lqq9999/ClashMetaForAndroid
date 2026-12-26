@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.viewpager2.widget.ViewPager2
 import com.github.kr328.clash.core.model.Proxy
@@ -176,6 +177,7 @@ class ProxyDesign(
             binding.pagesView.visibility = View.GONE
             binding.urlTestFloatView.visibility = View.GONE
             binding.searchLayout.visibility = View.GONE
+            binding.searchToggleView.visibility = View.GONE
         } else {
             binding.urlTestFloatView.supportImageTintList = ColorStateList.valueOf(
                 context.resolveThemedColor(com.google.android.material.R.attr.colorOnPrimary)
@@ -272,6 +274,24 @@ class ProxyDesign(
 
             binding.searchClearView.setOnClickListener {
                 binding.searchView.setText("")
+            }
+
+            // Magnifier in the top bar (left of the lightning)
+            // expands/collapses the search row below the tabs;
+            // collapsing clears the query so the full group shows.
+            binding.searchToggleView.setOnClickListener {
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
+                    as InputMethodManager
+
+                if (binding.searchLayout.visibility == View.VISIBLE) {
+                    binding.searchView.setText("")
+                    binding.searchLayout.visibility = View.GONE
+                    imm.hideSoftInputFromWindow(binding.searchView.windowToken, 0)
+                } else {
+                    binding.searchLayout.visibility = View.VISIBLE
+                    binding.searchView.requestFocus()
+                    imm.showSoftInput(binding.searchView, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
 
             val initialPosition = groupNames.indexOf(uiStore.proxyLastGroup)

@@ -832,51 +832,17 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     // auto test reads those times
                                     // (shared across groups).
 
-                                    // Only a manual test re-sorts;
-                                    // automatic rounds keep the
-                                    // current order. With auto-sort
-                                    // on, a manual test switches to
-                                    // delay sort as before, unless the
-                                    // user picked a speed-based mode
-                                    // (combined / pinned+combined /
-                                    // real speed), which a delay test
-                                    // must not silently replace.
-                                    val finalSort = if (it.manual &&
-                                        uiStore.proxyAutoSortByDelay
-                                    ) {
-                                        when (uiStore.proxySortMode) {
-                                            ProxySortMode.Combined,
-                                            ProxySortMode.PinnedCombined,
-                                            ProxySortMode.Speed ->
-                                                uiStore.proxySortMode
-                                            else -> {
-                                                uiStore.proxySortMode =
-                                                    ProxySortMode.Delay
-
-                                                ProxySortMode.Delay
-                                            }
-                                        }
-                                    } else if (it.manual) {
-                                        null
-                                    } else {
-                                        // Automatic rounds do not
-                                        // re-sort by delay (keep the
-                                        // configured order as before),
-                                        // but a speed-based mode must
-                                        // not fall back to configured
-                                        // order after every auto round:
-                                        // the frozen order held during
-                                        // the test, so sorting once
-                                        // now is the unified re-sort.
-                                        when (uiStore.proxySortMode) {
-                                            ProxySortMode.Combined,
-                                            ProxySortMode.PinnedCombined,
-                                            ProxySortMode.Speed,
-                                            ProxySortMode.Name ->
-                                                uiStore.proxySortMode
-                                            else -> pollingSort
-                                        }
-                                    }
+                                    // The chosen sort mode decides:
+                                    // delay / combined / pinned /
+                                    // speed re-sort once here with
+                                    // the fresh results (the order
+                                    // stayed frozen during the
+                                    // test); default keeps the
+                                    // configured order and name
+                                    // stays alphabetical. A test
+                                    // never switches the sort mode
+                                    // behind the user's back.
+                                    val finalSort = uiStore.proxySortMode
 
                                     design.requests.send(
                                         ProxyDesign.Request.Reload(it.index, finalSort)

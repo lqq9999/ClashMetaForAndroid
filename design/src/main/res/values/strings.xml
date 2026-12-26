@@ -387,7 +387,6 @@
     <string name="auto_test_30m">Every 30 minutes</string>
     <string name="delay_timeout">Timeout</string>
     <string name="hide_timeout">Hide Timed Out</string>
-    <string name="auto_sort_by_delay">Sort by Delay After Test</string>
     <string name="auto_test_on_enter">Auto Test on Enter</string>
     <string name="tailscale">Tailscale</string>
     <string name="webdav_backup">WebDAV Backup</string>

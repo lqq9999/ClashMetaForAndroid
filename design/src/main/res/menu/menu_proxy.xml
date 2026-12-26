@@ -6,10 +6,30 @@
                 android:id="@+id/not_selectable"
                 android:checkable="true"
                 android:title="@string/not_selectable" />
-            <item
-                android:id="@+id/hide_timeout"
-                android:checkable="true"
-                android:title="@string/hide_timeout" />
+        </menu>
+    </item>
+    <item android:title="@string/sort">
+        <menu>
+            <group android:checkableBehavior="single">
+                <item
+                    android:id="@+id/sort_combined"
+                    android:title="@string/sort_combined" />
+                <item
+                    android:id="@+id/sort_pinned_combined"
+                    android:title="@string/sort_pinned_combined" />
+                <item
+                    android:id="@+id/delay"
+                    android:title="@string/delay" />
+                <item
+                    android:id="@+id/sort_speed"
+                    android:title="@string/sort_speed" />
+                <item
+                    android:id="@+id/default_"
+                    android:title="@string/default_" />
+                <item
+                    android:id="@+id/name"
+                    android:title="@string/name" />
+            </group>
         </menu>
     </item>
     <item android:title="@string/mode">
@@ -67,46 +87,22 @@
         </menu>
     </item>
     <item
-        android:id="@+id/combined_select"
-        android:checkable="true"
-        android:title="@string/combined_select" />
-    <item
-        android:id="@+id/auto_flag"
-        android:checkable="true"
-        android:title="@string/auto_flag" />
-    <item
         android:id="@+id/delay_test_settings"
         android:title="@string/delay_test_settings" />
-    <item
-        android:id="@+id/auto_sort_by_delay"
-        android:checkable="true"
-        android:title="@string/auto_sort_by_delay" />
     <item
         android:id="@+id/auto_test_on_enter"
         android:checkable="true"
         android:title="@string/auto_test_on_enter" />
-    <item android:title="@string/sort">
-        <menu>
-            <group android:checkableBehavior="single">
-                <item
-                    android:id="@+id/sort_combined"
-                    android:title="@string/sort_combined" />
-                <item
-                    android:id="@+id/sort_pinned_combined"
-                    android:title="@string/sort_pinned_combined" />
-                <item
-                    android:id="@+id/delay"
-                    android:title="@string/delay" />
-                <item
-                    android:id="@+id/sort_speed"
-                    android:title="@string/sort_speed" />
-                <item
-                    android:id="@+id/default_"
-                    android:title="@string/default_" />
-                <item
-                    android:id="@+id/name"
-                    android:title="@string/name" />
-            </group>
-        </menu>
-    </item>
+    <item
+        android:id="@+id/combined_select"
+        android:checkable="true"
+        android:title="@string/combined_select" />
+    <item
+        android:id="@+id/hide_timeout"
+        android:checkable="true"
+        android:title="@string/hide_timeout" />
+    <item
+        android:id="@+id/auto_flag"
+        android:checkable="true"
+        android:title="@string/auto_flag" />
 </menu>

@@ -254,12 +254,6 @@ class UiStore(context: Context) {
         defaultValue = true
     )
 
-    // After a manual group delay test, sort the list by delay.
-    var proxyAutoSortByDelay: Boolean by store.boolean(
-        key = "proxy_auto_sort_by_delay",
-        defaultValue = true
-    )
-
     // WebDAV backup (e.g. Jianguoyun). The app password is stored
     // only on this device: it is stripped from the backup zip and
     // written back after a restore so the current config survives.

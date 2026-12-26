@@ -151,9 +151,6 @@ class ProxyMenu(
 
                 requests.trySend(ProxyDesign.Request.ReloadAll)
             }
-            R.id.auto_sort_by_delay -> {
-                uiStore.proxyAutoSortByDelay = item.isChecked
-            }
             R.id.auto_test_on_enter -> {
                 uiStore.proxyAutoTestOnEnter = item.isChecked
             }
@@ -299,7 +296,6 @@ class ProxyMenu(
             findItem(R.id.hide_timeout).isChecked = uiStore.proxyHideTimeout
             findItem(R.id.auto_flag).isChecked =
                 uiStore.autoFlagFor(activeProfileUuid)
-            findItem(R.id.auto_sort_by_delay).isChecked = uiStore.proxyAutoSortByDelay
             findItem(R.id.auto_test_on_enter).isChecked = uiStore.proxyAutoTestOnEnter
 
             when (uiStore.proxyLine){
