@@ -1527,6 +1527,59 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         }
     }
 
+    // Direct long-press entry: reuse the exact same parameter
+    // loading and share-link builder as the node-info dialog.
+    // The link contains credentials, so it is only built on this
+    // explicit tap, copied, and never displayed or logged.
+    private fun copyShareLink(name: String) {
+        launch {
+            try {
+                val params = withContext(Dispatchers.IO) {
+                    loadNodeParams(name)
+                }
+
+                if (params == null) {
+                    designRef?.showToast(
+                        "订阅配置里没找到这个节点的完整参数，" +
+                            "无法生成分享链接",
+                        ToastDuration.Long
+                    )
+                    return@launch
+                }
+
+                val link = ProxyConfigParser.buildShareLink(params)
+
+                if (link == null) {
+                    designRef?.showToast(
+                        "这个协议暂不支持生成分享链接",
+                        ToastDuration.Long
+                    )
+                    return@launch
+                }
+
+                val clipboard = getSystemService(
+                    android.content.ClipboardManager::class.java
+                )
+                clipboard?.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                        "分享链接（含凭据）", link
+                    )
+                )
+                designRef?.showToast(
+                    "已复制分享链接（含凭据）",
+                    ToastDuration.Short
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                designRef?.showToast(
+                    "复制分享链接失败：${e.javaClass.simpleName}: ${e.message}",
+                    ToastDuration.Long
+                )
+            }
+        }
+    }
+
     // Read-only node parameters. Basic facts come from the
     // kernel; full parameters are parsed from the profile config
     // (and provider cache files) because the kernel does not
@@ -2660,6 +2713,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     groupItems = groupItems,
                     nodeItems = nodeItems,
                     onSpeedTest = { startSpeedTestSingle(node) },
+                    onCopyShareLink = { copyShareLink(node) },
                     onNodeInfo = { showNodeInfo(node) },
                     onEditFlag = { showFlagEditor(node) },
                     onExitGeo = { showExitGeo(node) },
@@ -2733,6 +2787,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         groupItems: List<DialerChoice>,
         nodeItems: List<DialerChoice>,
         onSpeedTest: () -> Unit,
+        onCopyShareLink: () -> Unit,
         onNodeInfo: () -> Unit,
         onEditFlag: () -> Unit,
         onExitGeo: () -> Unit,
@@ -2802,7 +2857,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             // Per-node entries merged into this one long-press
             // menu, always on top (no new gesture, no stacked
             // dialogs): real speed test, node info, landing
-            // region, flag edit.
+            // region, flag edit, and direct share-link copy.
             fun topButton(label: String, action: () -> Unit) =
                 Button(this).apply {
                     text = label
@@ -2841,6 +2896,19 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 addView(topButton(second.first, second.second))
             }
 
+            // Fifth entry spans the full row width so its edges
+            // align with the two-column rows above; topButton
+            // keeps the same fixed 52dp height for all five.
+            fun topFullRow(item: Pair<String, () -> Unit>) =
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(8) }
+                    addView(topButton(item.first, item.second))
+                }
+
             listLayout.addView(topRow(
                 "测真实速度" to onSpeedTest,
                 "查看节点具体信息" to onNodeInfo,
@@ -2848,6 +2916,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             listLayout.addView(topRow(
                 "查看落地区域" to onExitGeo,
                 "修改国旗" to onEditFlag,
+            ))
+            listLayout.addView(topFullRow(
+                "复制分享链接" to onCopyShareLink,
             ))
 
             // "No front" stays reachable whatever the search says.

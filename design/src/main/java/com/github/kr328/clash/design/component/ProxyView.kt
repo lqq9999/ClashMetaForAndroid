@@ -172,30 +172,31 @@ class ProxyView(
 
         paint.textSize = state.config.textSize
 
-        val mainTextWidth = (width -
+        val innerWidth = (width -
                 state.config.layoutPadding * 2 -
-                state.config.contentPadding * 2 -
-                maxOf(delayWidth, speedWidth) -
-                pinWidth -
-                state.config.textMargin * 2
-                )
-            .coerceAtLeast(0f)
+                state.config.contentPadding * 2).coerceAtLeast(0f)
 
-        // Subtitle (protocol) must also leave room for the speed
-        // label plus the delay column, otherwise on narrow cards
-        // the gap is too small to center the speed equidistantly
-        // between protocol and delay.
-        val subtitleTextWidth = if (speedCount > 0) {
-            (width -
-                    state.config.layoutPadding * 2 -
-                    state.config.contentPadding * 2 -
-                    delayWidth -
-                    speedWidth -
-                    state.config.textMargin * 2
-                    ).coerceAtLeast(0f)
-        } else {
-            mainTextWidth
-        }
+        // Title line only shares space with pin/delay; the speed
+        // label lives on the subtitle line and must not squeeze it.
+        val mainTextWidth = (innerWidth -
+                delayWidth -
+                pinWidth -
+                state.config.textMargin
+                ).coerceAtLeast(0f)
+
+        // Speed label has priority: shown complete, full size,
+        // centered equidistant between subtitle and delay.
+        // The subtitle (pin marker + protocol) yields: whatever
+        // width is left after reserving speed + delay + gaps is
+        // all it gets, and it truncates there.
+        val minGap = state.config.textMargin * 0.5f
+        val subtitleDisplay = state.subtitle
+        val subtitleTextSize = state.config.textSize
+        val speedTextSize = state.config.textSize
+        val speedDrawWidth = speedWidth.toFloat()
+        val subtitleTextWidth = (innerWidth - delayWidth -
+                if (speedCount > 0) speedDrawWidth + minGap * 2
+                else state.config.textMargin).coerceAtLeast(0f)
 
         // measure title text bounds
         val titleCount = paint.breakText(
@@ -205,13 +206,16 @@ class ProxyView(
             null,
         )
 
-        // measure subtitle text bounds
+        // measure subtitle text bounds (truncates to leftover width)
+        paint.textSize = subtitleTextSize
         val subtitleCount = paint.breakText(
-            state.subtitle,
+            subtitleDisplay,
             false,
             subtitleTextWidth,
             null,
         )
+        val subtitleDrawWidth = paint.measureText(subtitleDisplay, 0, subtitleCount)
+        paint.textSize = state.config.textSize
 
         // text draw measure
         val textOffset = (paint.descent() + paint.ascent()) / 2
@@ -235,21 +239,22 @@ class ProxyView(
         if (speedCount > 0) {
             paint.color = state.speed.color
             paint.alpha = state.speed.alpha
+            paint.textSize = speedTextSize
 
-            val subtitleWidth = paint.measureText(state.subtitle, 0, subtitleCount)
             val gapLeft = state.config.layoutPadding +
-                    state.config.contentPadding + subtitleWidth
+                    state.config.contentPadding + subtitleDrawWidth
             val gapRight = width - state.config.layoutPadding -
                     state.config.contentPadding - delayWidth
-            // Always center in the gap: equal distance to the
-            // protocol on the left and the delay on the right.
-            val x = gapLeft + (gapRight - gapLeft - speedWidth) / 2f
+            // Center in the reserved gap: equal distance to the
+            // subtitle on the left and the delay on the right.
+            val x = gapLeft + (gapRight - gapLeft - speedDrawWidth) / 2f
             val y = state.config.layoutPadding +
                     (height - state.config.layoutPadding * 2) / 3f * 2 - textOffset
 
             canvas.drawText(speedText, 0, speedCount, x, y, paint)
 
             paint.alpha = 255
+            paint.textSize = state.config.textSize
         }
 
         paint.color = state.controls
@@ -263,14 +268,16 @@ class ProxyView(
             drawText(state.title, 0, titleCount, x, y, paint)
         }
 
-        // draw subtitle
+        // draw subtitle (yields to speed, may truncate)
+        paint.textSize = subtitleTextSize
         canvas.apply {
             val x = state.config.layoutPadding + state.config.contentPadding
             val y = state.config.layoutPadding +
                     (height - state.config.layoutPadding * 2) / 3f * 2 - textOffset
 
-            drawText(state.subtitle, 0, subtitleCount, x, y, paint)
+            drawText(subtitleDisplay, 0, subtitleCount, x, y, paint)
         }
+        paint.textSize = state.config.textSize
 
         // draw pin marker in the top-right corner
         if (state.pinned) {

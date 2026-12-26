@@ -3,9 +3,46 @@ package com.github.kr328.clash.core.model
 import android.os.Parcel
 import android.os.Parcelable
 import com.github.kr328.clash.core.util.Parcelizer
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+
+// JsonObject's built-in serializer only works with a JsonEncoder,
+// but ConfigurationOverride also crosses processes through
+// Parcelizer (queryOverride/patchOverride AIDL), whose encoder is
+// not a JsonEncoder -- adding the first extra node then failed
+// with "This serializer can be used only with Json format".
+// This serializer writes the raw object in JSON (override.json
+// format unchanged, Go side untouched) and the JSON text form in
+// a Parcel.
+object JsonObjectParcelSerializer : KSerializer<JsonObject> {
+    override val descriptor: SerialDescriptor =
+        JsonObject.serializer().descriptor
+
+    override fun serialize(encoder: Encoder, value: JsonObject) {
+        if (encoder is JsonEncoder) {
+            JsonObject.serializer().serialize(encoder, value)
+        } else {
+            encoder.encodeString(value.toString())
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): JsonObject {
+        return if (decoder is JsonDecoder) {
+            JsonObject.serializer().deserialize(decoder)
+        } else {
+            Json.parseToJsonElement(decoder.decodeString()).jsonObject
+        }
+    }
+}
 
 @Serializable
 data class ConfigurationOverride(
@@ -193,7 +230,7 @@ data class ConfigurationOverride(
     data class ExtraNodes(
         // Nodes added one by one (share links / pasted text).
         @SerialName("local")
-        var local: List<JsonObject> = emptyList(),
+        var local: List<@Serializable(with = JsonObjectParcelSerializer::class) JsonObject> = emptyList(),
 
         // Pure-node subscriptions: the nodes fetched from url,
         // refreshed by the UI layer.
@@ -222,7 +259,7 @@ data class ConfigurationOverride(
         var url: String = "",
 
         @SerialName("nodes")
-        var nodes: List<JsonObject> = emptyList()
+        var nodes: List<@Serializable(with = JsonObjectParcelSerializer::class) JsonObject> = emptyList()
     )
 
     @Serializable
