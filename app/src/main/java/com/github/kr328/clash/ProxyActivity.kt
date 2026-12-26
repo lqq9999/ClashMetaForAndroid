@@ -16,7 +16,6 @@ import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.Proxy
 import com.github.kr328.clash.core.model.ProxySort
-import com.github.kr328.clash.core.model.ConfigurationOverride
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.component.SpeedDisplay
 import com.github.kr328.clash.design.model.ProxyState
@@ -40,7 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -1017,11 +1016,6 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
     // ---- Manual pin persistence (url-test / fallback) ----
 
-    private val overrideJson = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = false
-    }
-
     // Serializes the read-modify-write below so two quick pin
     // taps cannot lose each other's entry or collide on the tmp
     // file.
@@ -1039,14 +1033,16 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             manualPinMutex.withLock {
             try {
                 val file = File(filesDir, "clash/override.json")
-                val current = try {
+                // org.json read-modify-write, same pattern as
+                // BackupManager's tailscale handling: the app
+                // module has no kotlinx-serialization dependency,
+                // and editing the raw JSON keeps every other
+                // override key (known or not) untouched.
+                val root = try {
                     if (file.exists()) {
-                        overrideJson.decodeFromString(
-                            ConfigurationOverride.serializer(),
-                            file.readText()
-                        )
+                        JSONObject(file.readText(Charsets.UTF_8))
                     } else {
-                        ConfigurationOverride()
+                        JSONObject()
                     }
                 } catch (e: Exception) {
                     // Unreadable override: do not clobber it with a
@@ -1054,24 +1050,28 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     return@launch
                 }
 
-                val map = (current.app.pinnedProxies ?: emptyMap())
-                    .toMutableMap()
+                val app = root.optJSONObject("clash-for-android")
+                    ?: JSONObject().also {
+                        root.put("clash-for-android", it)
+                    }
+                val pinned = app.optJSONObject("pinned-proxies")
+                    ?: JSONObject().also {
+                        app.put("pinned-proxies", it)
+                    }
 
                 if (proxy == null) {
-                    map.remove(group)
+                    pinned.remove(group)
                 } else {
-                    map[group] = proxy
+                    pinned.put(group, proxy)
                 }
 
-                current.app.pinnedProxies = map.ifEmpty { null }
+                if (pinned.length() == 0) {
+                    app.remove("pinned-proxies")
+                }
 
                 file.parentFile?.mkdirs()
                 val tmp = File(file.parentFile, "override.json.tmp")
-                tmp.writeText(
-                    overrideJson.encodeToString(
-                        ConfigurationOverride.serializer(), current
-                    )
-                )
+                tmp.writeText(root.toString(), Charsets.UTF_8)
                 if (!tmp.renameTo(file)) {
                     file.writeText(tmp.readText())
                     tmp.delete()
