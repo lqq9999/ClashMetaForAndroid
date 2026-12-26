@@ -23,7 +23,7 @@ object ShareLinkParser {
     )
 
     private val SCHEMES = listOf(
-        "hysteria2", "wireguard", "vmess", "vless", "trojan",
+        "hysteria2", "anytls", "wireguard", "vmess", "vless", "trojan",
         "tuic", "socks5", "socks", "https", "http", "hy2", "wg", "ss",
     )
     private val LINK_REGEX = Regex(
@@ -179,6 +179,7 @@ object ShareLinkParser {
                 "vless" -> parseVless(parts)
                 "trojan" -> parseTrojan(parts)
                 "hysteria2", "hy2" -> parseHysteria2(parts)
+                "anytls" -> parseAnyTls(parts)
                 "tuic" -> parseTuic(parts)
                 "socks5", "socks" -> parseSocksHttp(parts, tls = false)
                 "http" -> parseSocksHttp(parts, tls = false, http = true)
@@ -507,6 +508,31 @@ object ShareLinkParser {
         query["alpn"]?.takeIf { it.isNotEmpty() }?.let {
             node.put("alpn", JSONArray(it.split(',').map { s -> s.trim() }))
         }
+        return node
+    }
+
+
+    private fun parseAnyTls(parts: LinkParts): JSONObject? {
+        val password = parts.userInfo?.let { percentDecode(it) }
+            ?.ifEmpty { null } ?: return null
+        val node = baseNode(parts, "anytls") ?: return null
+        node.put("password", password)
+        node.put("udp", true)
+        val query = parts.query
+        (query["sni"] ?: query["servername"] ?: query["peer"])
+            ?.takeIf { it.isNotEmpty() }?.let { node.put("sni", it) }
+        if (isTruthy(query["insecure"]) || isTruthy(query["allowInsecure"]) ||
+            isTruthy(query["allow_insecure"]))
+            node.put("skip-cert-verify", true)
+        query["alpn"]?.takeIf { it.isNotEmpty() }?.let {
+            node.put("alpn", JSONArray(it.split(',').map { s -> s.trim() }))
+        }
+        (query["fp"] ?: query["client-fingerprint"])
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { node.put("client-fingerprint", it) }
+        (query["pinSHA256"] ?: query["fingerprint"])
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { node.put("fingerprint", it) }
         return node
     }
 

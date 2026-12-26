@@ -420,7 +420,7 @@ class LocalNodesActivity : BaseActivity<SimplePageDesign>() {
         column.addView(
             ui.label(
                 "一行一个分享链接（ss / vmess / vless / trojan / hy2 / " +
-                    "tuic / socks5 / http / wireguard）。也可以粘贴 base64 " +
+                    "tuic / anytls / socks5 / http / wireguard）。也可以粘贴 base64 " +
                     "订阅或 Clash 配置，会自动提取节点。重名会自动加后缀，" +
                     "已有的本地节点不会被覆盖。",
                 13f,

@@ -390,6 +390,20 @@ object ProxyConfigParser {
 
                 "hysteria2://${encode(password)}@$host:$port$q#$encodedName"
             }
+
+            "anytls" -> {
+                val password = params["password"] ?: return null
+                val q = query(
+                    listOf(
+                        "sni" to params["sni"],
+                        "insecure" to
+                            if (params["skip-cert-verify"] == "true") "1" else null,
+                        "alpn" to params["alpn"],
+                        "fp" to params["client-fingerprint"],
+                    )
+                )
+                "anytls://${encode(password)}@$host:$port$q#$encodedName"
+            }
             "tuic" -> {
                 val uuid = params["uuid"] ?: return null
                 val password = params["password"] ?: return null
