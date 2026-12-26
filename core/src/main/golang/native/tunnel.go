@@ -123,6 +123,11 @@ func closeConnectionsByHost(host, destinationIP C.c_string) C.int {
 	return C.int(tunnel.CloseConnectionsByHost(C.GoString(host), C.GoString(destinationIP)))
 }
 
+//export queryExitGeo
+func queryExitGeo(name C.c_string) *C.char {
+	return marshalJson(tunnel.QueryExitGeo(C.GoString(name)))
+}
+
 //export queryProviders
 func queryProviders() *C.char {
 	return marshalJson(tunnel.QueryProviders())

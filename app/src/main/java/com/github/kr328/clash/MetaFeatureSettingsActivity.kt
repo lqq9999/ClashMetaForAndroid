@@ -57,7 +57,8 @@ class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
                                         if (!app.manualRules.isNullOrEmpty() ||
                                             !app.dialerProxies.isNullOrEmpty() ||
                                             app.tailscale != null ||
-                                            !app.pinnedProxies.isNullOrEmpty()
+                                            !app.pinnedProxies.isNullOrEmpty() ||
+                                            app.extraNodes != null
                                         ) {
                                             val restored =
                                                 com.github.kr328.clash.core.model.ConfigurationOverride()
@@ -65,6 +66,7 @@ class MetaFeatureSettingsActivity : BaseActivity<MetaFeatureSettingsDesign>() {
                                             restored.app.dialerProxies = app.dialerProxies
                                             restored.app.tailscale = app.tailscale
                                             restored.app.pinnedProxies = app.pinnedProxies
+                                            restored.app.extraNodes = app.extraNodes
                                             patchOverride(Clash.OverrideSlot.Persist, restored)
                                         }
                                     }

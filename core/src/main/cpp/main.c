@@ -260,6 +260,17 @@ Java_com_github_kr328_clash_core_bridge_Bridge_nativeCloseConnectionsByHost(JNIE
     return (jint) closeConnectionsByHost(_host, _destination_ip);
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_github_kr328_clash_core_bridge_Bridge_nativeQueryExitGeo(JNIEnv *env, jobject thiz,
+                                                                  jstring name) {
+    TRACE_METHOD();
+
+    scoped_string _name = get_string(name);
+    scoped_string response = queryExitGeo(_name);
+
+    return new_string(response);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_github_kr328_clash_core_bridge_Bridge_nativeStartSpeedTest(JNIEnv *env, jobject thiz,
                                                                    jstring name, jstring url,

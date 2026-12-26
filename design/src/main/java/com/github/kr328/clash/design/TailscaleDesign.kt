@@ -20,9 +20,10 @@ class TailscaleDesign(
     hostname: String,
     authKey: String,
     exitNode: String,
+    acceptRoutes: Boolean,
 ) : Design<TailscaleDesign.Request>(context) {
     enum class Request {
-        Save,
+        Save, Test,
     }
 
     data class Values(
@@ -30,6 +31,7 @@ class TailscaleDesign(
         val hostname: String,
         val authKey: String,
         val exitNode: String,
+        val acceptRoutes: Boolean,
     )
 
     private val density = context.resources.displayMetrics.density
@@ -54,9 +56,15 @@ class TailscaleDesign(
         setSingleLine(true)
     }
     private val exitNodeInput = EditText(context).apply {
-        hint = "exit node（可选，填设备名或 100.x 地址，空=不用）"
+        hint = "如 nas 或 100.64.0.2（空=不用）"
         setText(exitNode)
         setSingleLine(true)
+    }
+    private val acceptRoutesSwitch = Switch(context).apply {
+        text = "接受子网路由（accept-routes）"
+        textSize = 16f
+        isChecked = acceptRoutes
+        setPadding(0, dp(8), 0, dp(8))
     }
     private val statusView = TextView(context).apply {
         textSize = 14f
@@ -64,6 +72,15 @@ class TailscaleDesign(
     private val saveButton = Button(context).apply {
         text = "保存并应用"
         setOnClickListener { requests.trySend(Request.Save) }
+    }
+    private val testButton = Button(context).apply {
+        text = "测试连接"
+        setOnClickListener { requests.trySend(Request.Test) }
+    }
+    // Injected-node status line (separate from the save result
+    // below): shown when the switch is on and a key is filled.
+    private val nodeStatusView = TextView(context).apply {
+        textSize = 14f
     }
 
     override val root: View = ScrollView(context).apply {
@@ -94,9 +111,25 @@ class TailscaleDesign(
             addView(hostnameInput)
             addView(label("auth key"))
             addView(authKeyInput)
-            addView(label("exit node"))
+            addView(label("exit node（可选）"))
             addView(exitNodeInput)
+            addView(TextView(context).apply {
+                text = "常用填法：填设备名（如群晖的设备名）或它的 100.x 地址；" +
+                    "空着不用，普通访问 100.x 设备不受影响。" +
+                    "填了之后，没被其他规则接住的流量会经这台设备出去。"
+                textSize = 13f
+                setPadding(0, dp(4), 0, dp(8))
+            })
+            addView(acceptRoutesSwitch)
+            addView(TextView(context).apply {
+                text = "开着时，其他设备广播的局域网网段（如 192.168.3.0/24）" +
+                    "也能经 Tailscale 访问；用不上可以关。"
+                textSize = 13f
+                setPadding(0, 0, 0, dp(8))
+            })
             addView(saveButton)
+            addView(nodeStatusView.apply { setPadding(0, dp(16), 0, 0) })
+            addView(testButton)
             addView(statusView.apply { setPadding(0, dp(16), 0, 0) })
         }
         addView(column)
@@ -108,11 +141,17 @@ class TailscaleDesign(
             .ifEmpty { "cmfa-android" },
         authKey = authKeyInput.text.toString().trim(),
         exitNode = exitNodeInput.text.toString().trim(),
+        acceptRoutes = acceptRoutesSwitch.isChecked,
     )
 
     fun setBusy(busy: Boolean, message: String? = null) {
         saveButton.isEnabled = !busy
+        testButton.isEnabled = !busy
         if (message != null) statusView.text = message
+    }
+
+    fun setNodeStatus(message: String) {
+        nodeStatusView.text = message
     }
 
     fun setStatus(message: String) {

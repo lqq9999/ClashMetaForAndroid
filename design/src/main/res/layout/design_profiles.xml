@@ -37,7 +37,39 @@
                     android:layout_height="wrap_content"
                     android:layout_alignParentStart="true"
                     android:layout_centerVertical="true"
-                    android:layout_toStartOf="@id/update_layout" />
+                    android:layout_toStartOf="@id/fallback_profile_view" />
+
+                <ImageView
+                    android:id="@+id/fallback_profile_view"
+                    android:layout_width="@dimen/item_tailing_component_size"
+                    android:layout_height="@dimen/item_tailing_component_size"
+                    android:layout_centerVertical="true"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginStart="@dimen/item_tailing_margin"
+                    android:layout_toStartOf="@id/local_nodes_view"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="@string/add_fallback_profile"
+                    android:focusable="true"
+                    android:onClick="@{() -> self.requestFallbackProfile()}"
+                    android:padding="@dimen/toolbar_image_action_padding"
+                    android:src="@drawable/ic_baseline_extension" />
+
+                <ImageView
+                    android:id="@+id/local_nodes_view"
+                    android:layout_width="@dimen/item_tailing_component_size"
+                    android:layout_height="@dimen/item_tailing_component_size"
+                    android:layout_centerVertical="true"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_marginStart="@dimen/item_tailing_margin"
+                    android:layout_toStartOf="@id/update_layout"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="@string/add_nodes_subscriptions"
+                    android:focusable="true"
+                    android:onClick="@{() -> self.requestLocalNodes()}"
+                    android:padding="@dimen/toolbar_image_action_padding"
+                    android:src="@drawable/ic_baseline_view_list" />
 
                 <FrameLayout
                     android:id="@+id/update_layout"

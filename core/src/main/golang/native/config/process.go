@@ -24,6 +24,10 @@ var processors = []processor{
 	// manual rules (explicit user choice) end up first.
 	patchTailscale,
 	patchManualRules,
+	// Extra nodes before chain proxies, so a dialer-proxies
+	// entry can also front an injected node (and an injected
+	// node carrying its own dialer-proxy is validated here).
+	patchExtraNodes,
 	patchDialerProxies,
 	patchGeneral,
 	patchProfile,
@@ -136,8 +140,32 @@ type cfaOverride struct {
 			Hostname string `json:"hostname"`
 			AuthKey  string `json:"auth-key"`
 			ExitNode string `json:"exit-node"`
+			// Pointer so files written before this switch
+			// existed (field absent) keep the old default true.
+			AcceptRoutes *bool `json:"accept-routes"`
 		} `json:"tailscale"`
+		ExtraNodes *extraNodesOverride `json:"extra-nodes"`
 	} `json:"clash-for-android"`
+}
+
+// Locally stored extra nodes (share links / pure-node
+// subscriptions) live in the persist override under
+// clash-for-android.extra-nodes. Node entries are full mihomo
+// proxy objects kept as raw maps so every protocol field passes
+// through untouched. Include maps a profile UUID to the node
+// keys joining that profile ("local|<name>" or
+// "sub|<subscription name>|<name>"); Position maps a profile
+// UUID to where the injected group sits ("first", "last" or
+// "after:<group name>", default "last").
+type extraNodesOverride struct {
+	Local         []map[string]any `json:"local"`
+	Subscriptions []struct {
+		Name  string           `json:"name"`
+		URL   string           `json:"url"`
+		Nodes []map[string]any `json:"nodes"`
+	} `json:"subscriptions"`
+	Include  map[string][]string `json:"include"`
+	Position map[string]string   `json:"position"`
 }
 
 func readCfaOverride() cfaOverride {
@@ -189,6 +217,11 @@ func patchTailscale(cfg *config.RawConfig, _ string) error {
 		hostname = "cmfa-android"
 	}
 
+	acceptRoutes := true
+	if ts.AcceptRoutes != nil {
+		acceptRoutes = *ts.AcceptRoutes
+	}
+
 	proxy := map[string]any{
 		"name":          name,
 		"type":          "tailscale",
@@ -196,7 +229,7 @@ func patchTailscale(cfg *config.RawConfig, _ string) error {
 		"auth-key":      strings.TrimSpace(ts.AuthKey),
 		"state-dir":     C.Path.Resolve("tailscale"),
 		"udp":           true,
-		"accept-routes": true,
+		"accept-routes": acceptRoutes,
 	}
 	if exitNode := strings.TrimSpace(ts.ExitNode); exitNode != "" {
 		proxy["exit-node"] = exitNode
@@ -209,6 +242,393 @@ func patchTailscale(cfg *config.RawConfig, _ string) error {
 	}, cfg.Rule...)
 
 	log.Infoln("Tailscale outbound injected as %s", name)
+
+	return nil
+}
+
+// profileUUIDFromDir extracts the profile UUID from the profile
+// directory path (files/imported/<uuid>); it is the key the
+// extra-nodes include/position maps are stored under.
+func profileUUIDFromDir(profileDir string) string {
+	dir := strings.TrimRight(profileDir, "/")
+	if idx := strings.LastIndex(dir, "/"); idx >= 0 {
+		return dir[idx+1:]
+	}
+	return dir
+}
+
+// selectExtraNodes resolves the include keys for one profile to
+// the stored node objects, in include order. Unknown or
+// malformed keys come back in missing so the caller can log
+// them; duplicate keys resolve once.
+func selectExtraNodes(extra *extraNodesOverride, profileUUID string) (nodes []map[string]any, missing []string) {
+	if extra == nil {
+		return nil, nil
+	}
+
+	seen := map[string]struct{}{}
+	for _, key := range extra.Include[profileUUID] {
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+
+		var found map[string]any
+		if strings.HasPrefix(key, "local|") {
+			name := strings.TrimPrefix(key, "local|")
+			for _, node := range extra.Local {
+				if nodeName, _ := node["name"].(string); nodeName == name {
+					found = node
+					break
+				}
+			}
+		} else if strings.HasPrefix(key, "sub|") {
+			// Subscription and node names may themselves contain
+			// "|"; the subscription name is matched against the
+			// stored subscriptions, longest first, so the split
+			// point is unambiguous in practice.
+			rest := strings.TrimPrefix(key, "sub|")
+			best := -1
+			for i, sub := range extra.Subscriptions {
+				if strings.HasPrefix(rest, sub.Name+"|") &&
+					(best < 0 || len(sub.Name) > len(extra.Subscriptions[best].Name)) {
+					best = i
+				}
+			}
+			if best >= 0 {
+				name := strings.TrimPrefix(rest, extra.Subscriptions[best].Name+"|")
+				for _, node := range extra.Subscriptions[best].Nodes {
+					if nodeName, _ := node["name"].(string); nodeName == name {
+						found = node
+						break
+					}
+				}
+			}
+		}
+
+		if found == nil {
+			missing = append(missing, key)
+		} else {
+			nodes = append(nodes, found)
+		}
+	}
+
+	return nodes, missing
+}
+
+// uniqueExtraName returns name unchanged when free, otherwise
+// name+"（额外）", then that plus -2, -3, ... until free. The
+// caller registers the result in taken.
+func uniqueExtraName(name string, taken map[string]struct{}) string {
+	if _, ok := taken[name]; !ok {
+		return name
+	}
+	candidate := name + "（额外）"
+	for i := 2; ; i++ {
+		if _, ok := taken[candidate]; !ok {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s（额外）-%d", name, i)
+	}
+}
+
+// extraTypeAliases maps a config proxy type to the kernel's
+// AdapterType string, which is what a group's exclude-type list
+// is written against (e.g. "Shadowsocks|Vmess").
+var extraTypeAliases = map[string]string{
+	"ss": "Shadowsocks", "ssr": "ShadowsocksR", "snell": "Snell",
+	"socks5": "Socks5", "http": "Http", "vmess": "Vmess",
+	"vless": "Vless", "trojan": "Trojan", "hysteria": "Hysteria",
+	"hysteria2": "Hysteria2", "wireguard": "WireGuard",
+	"tuic": "Tuic", "ssh": "Ssh", "mieru": "Mieru",
+	"anytls": "AnyTLS", "openvpn": "OpenVPN",
+	"tailscale": "Tailscale",
+}
+
+func extraGroupFlag(group map[string]any, key string) bool {
+	switch value := group[key].(type) {
+	case bool:
+		return value
+	case string:
+		return strings.EqualFold(strings.TrimSpace(value), "true")
+	}
+	return false
+}
+
+// extraGroupMatches reports whether an injected node belongs in
+// an existing group by the group's own filter rules, mirroring
+// the kernel's provider filtering: filter / exclude-filter are
+// backtick-separated regexp2 patterns (any filter match joins,
+// any exclude-filter match stays out), exclude-type is a
+// pipe-separated type list. Groups with include-all* expand
+// over every proxy in the kernel, so they never match here --
+// appending explicitly would list the node twice. A pattern
+// that fails to compile skips the group entirely.
+func extraGroupMatches(group map[string]any, nodeName, nodeType string) bool {
+	if extraGroupFlag(group, "include-all") ||
+		extraGroupFlag(group, "include-all-proxies") ||
+		extraGroupFlag(group, "include-all-providers") {
+		return false
+	}
+
+	filter, _ := group["filter"].(string)
+	if strings.TrimSpace(filter) == "" {
+		return false
+	}
+
+	matched := false
+	for _, pattern := range strings.Split(filter, "`") {
+		if pattern == "" {
+			continue
+		}
+		reg, err := regexp2.Compile(pattern, 0)
+		if err != nil {
+			return false
+		}
+		if ok, _ := reg.MatchString(nodeName); ok {
+			matched = true
+		}
+	}
+	if !matched {
+		return false
+	}
+
+	if excludeFilter, _ := group["exclude-filter"].(string); excludeFilter != "" {
+		for _, pattern := range strings.Split(excludeFilter, "`") {
+			if pattern == "" {
+				continue
+			}
+			reg, err := regexp2.Compile(pattern, 0)
+			if err != nil {
+				return false
+			}
+			if ok, _ := reg.MatchString(nodeName); ok {
+				return false
+			}
+		}
+	}
+
+	if excludeType, _ := group["exclude-type"].(string); excludeType != "" {
+		alias := extraTypeAliases[strings.ToLower(nodeType)]
+		for _, excluded := range strings.Split(excludeType, "|") {
+			excluded = strings.TrimSpace(excluded)
+			if excluded == "" {
+				continue
+			}
+			if strings.EqualFold(excluded, nodeType) ||
+				(alias != "" && strings.EqualFold(excluded, alias)) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// appendGroupMember adds name to a group's proxies list unless
+// already present, tolerating the []any shape YAML decoding
+// produces as well as []string.
+func appendGroupMember(group map[string]any, name string) {
+	switch members := group["proxies"].(type) {
+	case nil:
+		group["proxies"] = []any{name}
+	case []any:
+		for _, member := range members {
+			if member == name {
+				return
+			}
+		}
+		group["proxies"] = append(members, name)
+	case []string:
+		for _, member := range members {
+			if member == name {
+				return
+			}
+		}
+		group["proxies"] = append(members, name)
+	}
+}
+
+// insertExtraGroup places the injected group per the stored
+// position: "first", "after:<group name>" (missing group falls
+// back to the end), anything else (including "" and "last") at
+// the end.
+func insertExtraGroup(groups []map[string]any, group map[string]any, position string) []map[string]any {
+	position = strings.TrimSpace(position)
+	switch {
+	case position == "first":
+		return append([]map[string]any{group}, groups...)
+	case strings.HasPrefix(position, "after:"):
+		anchor := strings.TrimPrefix(position, "after:")
+		for i, existing := range groups {
+			if name, _ := existing["name"].(string); name == anchor {
+				groups = append(groups, nil)
+				copy(groups[i+2:], groups[i+1:])
+				groups[i+1] = group
+				return groups
+			}
+		}
+	}
+	return append(groups, group)
+}
+
+// patchExtraNodes injects the extra nodes selected for the
+// current profile (see extraNodesOverride) into cfg.Proxy, plus
+// a select group "额外节点" holding them, and appends each
+// injected node to existing groups whose filter matches it
+// (region groups), so an extra Hong Kong node shows up in the
+// Hong Kong group without manual group editing. Name clashes
+// with existing proxies/groups get a "（额外）" suffix. A
+// dialer-proxy pointing at a name that does not exist after
+// injection (or looping through other injected nodes) is
+// dropped, because the kernel rejects the whole config for
+// that. Bad stored nodes (missing name/type, unknown include
+// key) are skipped with a log line, never an error; no nodes
+// selected for this profile is a complete no-op.
+func patchExtraNodes(cfg *config.RawConfig, profileDir string) error {
+	extra := readCfaOverride().ClashForAndroid.ExtraNodes
+	if extra == nil {
+		return nil
+	}
+
+	profileUUID := profileUUIDFromDir(profileDir)
+	if len(extra.Include[profileUUID]) == 0 {
+		return nil
+	}
+
+	selected, missing := selectExtraNodes(extra, profileUUID)
+	for _, key := range missing {
+		log.Warnln("Extra node skipped, not in store: %s", key)
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+
+	taken := map[string]struct{}{
+		"DIRECT": {}, "REJECT": {}, "REJECT-DROP": {}, "PASS": {},
+		"COMPATIBLE": {}, "GLOBAL": {},
+	}
+	for _, proxy := range cfg.Proxy {
+		if name, ok := proxy["name"].(string); ok {
+			taken[name] = struct{}{}
+		}
+	}
+	for _, group := range cfg.ProxyGroup {
+		if name, ok := group["name"].(string); ok {
+			taken[name] = struct{}{}
+		}
+	}
+
+	type injectedNode struct {
+		proxy     map[string]any
+		origName  string
+		finalName string
+		nodeType  string
+	}
+	var injected []injectedNode
+	for _, node := range selected {
+		name, _ := node["name"].(string)
+		nodeType, _ := node["type"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(nodeType) == "" {
+			log.Warnln("Extra node skipped, missing name or type: %v", node["name"])
+			continue
+		}
+
+		proxy := make(map[string]any, len(node))
+		for key, value := range node {
+			proxy[key] = value
+		}
+		finalName := uniqueExtraName(name, taken)
+		taken[finalName] = struct{}{}
+		proxy["name"] = finalName
+
+		injected = append(injected, injectedNode{
+			proxy: proxy, origName: name,
+			finalName: finalName, nodeType: nodeType,
+		})
+	}
+	if len(injected) == 0 {
+		return nil
+	}
+
+	// Validate dialer-proxy on injected nodes: the target must
+	// exist after injection (existing proxy/group, built-in or
+	// another injected node) and must not loop back through
+	// injected nodes. Otherwise drop the field -- the kernel
+	// fails the whole config load on a dangling or cyclic
+	// dialer-proxy.
+	injectedDialer := map[string]string{}
+	for _, node := range injected {
+		front, present := node.proxy["dialer-proxy"]
+		if !present {
+			continue
+		}
+		frontName, _ := front.(string)
+		frontName = strings.TrimSpace(frontName)
+		if frontName == "" || frontName == node.finalName {
+			delete(node.proxy, "dialer-proxy")
+			log.Warnln("Extra node %s: invalid dialer-proxy dropped", node.finalName)
+			continue
+		}
+		if _, ok := taken[frontName]; !ok {
+			delete(node.proxy, "dialer-proxy")
+			log.Warnln("Extra node %s: dialer-proxy %s not in profile, dropped",
+				node.finalName, frontName)
+			continue
+		}
+		node.proxy["dialer-proxy"] = frontName
+		injectedDialer[node.finalName] = frontName
+	}
+	for _, node := range injected {
+		visited := map[string]bool{}
+		for current := injectedDialer[node.finalName]; current != ""; current = injectedDialer[current] {
+			if current == node.finalName || visited[current] {
+				delete(node.proxy, "dialer-proxy")
+				delete(injectedDialer, node.finalName)
+				log.Warnln("Extra node %s: dialer-proxy chain loops, dropped", node.finalName)
+				break
+			}
+			visited[current] = true
+		}
+	}
+
+	for _, node := range injected {
+		cfg.Proxy = append(cfg.Proxy, node.proxy)
+
+		// A WireGuard node with an IPv6 address needs the
+		// general IPv6 switch on, or its traffic never leaves.
+		if strings.EqualFold(node.nodeType, "wireguard") {
+			if ipv6, _ := node.proxy["ipv6"].(string); strings.TrimSpace(ipv6) != "" {
+				cfg.IPv6 = true
+			}
+		}
+	}
+
+	// Region grouping by each existing group's own filter.
+	// Matching uses the original node name: a renamed clash
+	// ("香港01（额外）") still belongs to the 香港 group even
+	// when the filter is anchored.
+	for _, group := range cfg.ProxyGroup {
+		for _, node := range injected {
+			if extraGroupMatches(group, node.origName, node.nodeType) {
+				appendGroupMember(group, node.finalName)
+			}
+		}
+	}
+
+	members := make([]any, 0, len(injected))
+	for _, node := range injected {
+		members = append(members, node.finalName)
+	}
+	groupName := uniqueExtraName("额外节点", taken)
+	extraGroup := map[string]any{
+		"name":    groupName,
+		"type":    "select",
+		"proxies": members,
+	}
+	cfg.ProxyGroup = insertExtraGroup(cfg.ProxyGroup, extraGroup, extra.Position[profileUUID])
+
+	log.Infoln("Extra nodes injected: %d into group %s", len(injected), groupName)
 
 	return nil
 }

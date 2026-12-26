@@ -613,6 +613,75 @@ class UiStore(context: Context) {
         proxyFlagOverrides = FlagOverrideFormat.serialize(entries)
     }
 
+    // Exit-IP lookup results per profile + proxy (see
+    // ExitGeoFormat). In ui.xml, so WebDAV backup carries them;
+    // the node info page shows the cached result and automatic
+    // flags fall back to the cached country code.
+    private var proxyExitGeo: String by store.string(
+        key = "proxy_exit_geo",
+        defaultValue = ""
+    )
+
+    private var exitGeoLoaded = false
+    private val exitGeoEntries = LinkedHashMap<String, ExitGeoEntry>()
+
+    private fun loadExitGeo() {
+        if (exitGeoLoaded)
+            return
+
+        exitGeoLoaded = true
+        exitGeoEntries.putAll(ExitGeoFormat.parse(proxyExitGeo))
+    }
+
+    fun exitGeoFor(profileUuid: String?): Map<String, ExitGeoEntry> {
+        if (profileUuid.isNullOrEmpty())
+            return emptyMap()
+
+        loadExitGeo()
+
+        val result = mutableMapOf<String, ExitGeoEntry>()
+
+        for ((key, entry) in exitGeoEntries) {
+            val name = ExitGeoFormat.nameOf(key, profileUuid) ?: continue
+
+            result[name] = entry
+        }
+
+        return result
+    }
+
+    fun exitGeoEntryFor(profileUuid: String?, name: String): ExitGeoEntry? {
+        if (profileUuid.isNullOrEmpty())
+            return null
+
+        loadExitGeo()
+
+        return exitGeoEntries[ExitGeoFormat.key(profileUuid, name)]
+    }
+
+    fun recordExitGeo(
+        profileUuid: String?,
+        name: String,
+        entry: ExitGeoEntry,
+    ) {
+        if (profileUuid.isNullOrEmpty())
+            return
+
+        loadExitGeo()
+
+        if (ExitGeoFormat.merge(exitGeoEntries, profileUuid, mapOf(name to entry)))
+            proxyExitGeo = ExitGeoFormat.serialize(exitGeoEntries)
+    }
+
+    // Clipboard auto-paste for link inputs: "" = not asked yet,
+    // "allow" = fill the clipboard URL in on open, "deny" = never
+    // read the clipboard and never ask again. In ui.xml, so
+    // WebDAV backup carries the choice.
+    var clipboardAutoPaste: String by store.string(
+        key = "clipboard_auto_paste",
+        defaultValue = ""
+    )
+
     var accessControlSort: AppInfoSort by store.enum(
         key = "access_control_sort",
         defaultValue = AppInfoSort.Label,

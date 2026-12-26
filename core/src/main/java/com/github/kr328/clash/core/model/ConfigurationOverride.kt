@@ -5,6 +5,7 @@ import android.os.Parcelable
 import com.github.kr328.clash.core.util.Parcelizer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class ConfigurationOverride(
@@ -173,7 +174,55 @@ data class ConfigurationOverride(
         // whose group or proxy is absent from the current profile
         // are skipped on replay.
         @SerialName("pinned-proxies")
-        var pinnedProxies: Map<String, String>? = null
+        var pinnedProxies: Map<String, String>? = null,
+
+        // Locally stored extra nodes (added by share link or a
+        // pure-node subscription) that can be injected into any
+        // profile. Null in override files written before this
+        // feature existed. The Go config processor injects the
+        // nodes selected for the current profile on every load;
+        // see patchExtraNodes in process.go.
+        @SerialName("extra-nodes")
+        var extraNodes: ExtraNodes? = null
+    )
+
+    // Extra-node store. Node entries are full mihomo proxy
+    // objects (name/type/server/port/...), kept as raw JSON so
+    // every protocol field round-trips untouched.
+    @Serializable
+    data class ExtraNodes(
+        // Nodes added one by one (share links / pasted text).
+        @SerialName("local")
+        var local: List<JsonObject> = emptyList(),
+
+        // Pure-node subscriptions: the nodes fetched from url,
+        // refreshed by the UI layer.
+        @SerialName("subscriptions")
+        var subscriptions: List<ExtraSubscription> = emptyList(),
+
+        // Which extra nodes join which profile:
+        // profile UUID -> node keys, where a key is
+        // "local|<node name>" or "sub|<subscription name>|<node name>".
+        @SerialName("include")
+        var include: Map<String, List<String>> = emptyMap(),
+
+        // Where the injected "额外节点" group sits per profile:
+        // profile UUID -> "first" / "last" / "after:<group name>".
+        // Missing entry means "last".
+        @SerialName("position")
+        var position: Map<String, String> = emptyMap()
+    )
+
+    @Serializable
+    data class ExtraSubscription(
+        @SerialName("name")
+        var name: String = "",
+
+        @SerialName("url")
+        var url: String = "",
+
+        @SerialName("nodes")
+        var nodes: List<JsonObject> = emptyList()
     )
 
     @Serializable
@@ -188,7 +237,13 @@ data class ConfigurationOverride(
         var authKey: String? = null,
 
         @SerialName("exit-node")
-        var exitNode: String? = null
+        var exitNode: String? = null,
+
+        // Accept subnet routes advertised by other tailnet
+        // devices. Null (older files) means true, matching the
+        // behaviour before this switch existed.
+        @SerialName("accept-routes")
+        var acceptRoutes: Boolean? = null
     )
 
     @Serializable

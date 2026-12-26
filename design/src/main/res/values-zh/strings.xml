@@ -314,4 +314,7 @@
     <string name="proxy_search_hint">搜索当前组节点</string>
     <string name="proxy_search_clear">清空</string>
     <string name="auto_flag">自动加国旗（本订阅）</string>
+    <string name="add_nodes_subscriptions">添加节点/订阅</string>
+    <string name="add_fallback_profile">添加内置保底配置文件</string>
+    <string name="include_extra_nodes">包含额外节点</string>
 </resources>

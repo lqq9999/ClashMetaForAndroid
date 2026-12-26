@@ -15,11 +15,13 @@ import androidx.appcompat.app.AlertDialog
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.Proxy
+import com.github.kr328.clash.core.model.ExitGeo
 import com.github.kr328.clash.core.model.ProxySort
 import com.github.kr328.clash.design.ProxyDesign
 import com.github.kr328.clash.design.component.SpeedDisplay
 import com.github.kr328.clash.design.model.ProxyState
 import com.github.kr328.clash.design.ui.ToastDuration
+import com.github.kr328.clash.design.store.ExitGeoEntry
 import com.github.kr328.clash.design.store.ProxyFlags
 import com.github.kr328.clash.design.store.ProxyRanking
 import com.github.kr328.clash.design.store.ProxySortMode
@@ -91,6 +93,15 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
     // replaces the stored result, and after a restart an old
     // failure is not news.
     private val speedFailures = mutableMapOf<String, String>()
+
+    // Exit-IP lookup state. The automatic flag lookup runs one
+    // node at a time, never while a delay or speed test runs, and
+    // a node that failed this session is not retried (no error
+    // spam); successful results persist in UiStore.
+    private var exitGeoJob: Job? = null
+    private val exitGeoQueued = mutableSetOf<String>()
+    private val exitGeoFailed = mutableSetOf<String>()
+    private var delayTestingCount = 0
 
     // In-memory combined-selection cooldown, backing the persisted
     // record when there is no active profile to key it by.
@@ -631,6 +642,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     uiStore.flagOverridesFor(activeProfileUuid)
                                 val autoFlag =
                                     uiStore.autoFlagFor(activeProfileUuid)
+                                val exitGeoCache =
+                                    uiStore.exitGeoFor(activeProfileUuid)
                                 val displayProxies = if (autoFlag ||
                                     flagOverrides.isNotEmpty()
                                 ) {
@@ -644,7 +657,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                             val override =
                                                 flagOverrides[proxy.name]
                                             val code = ProxyFlags.effectiveCode(
-                                                proxy.name, override, autoFlag
+                                                proxy.name, override, autoFlag,
+                                                exitGeoCache[proxy.name]
+                                                    ?.countryCode
                                             )
                                             val title = when {
                                                 code == null -> proxy.title
@@ -661,6 +676,25 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     }
                                 } else {
                                     proxies
+                                }
+
+                                // Auto-flag on and the name says
+                                // nothing: look the exit country
+                                // up through the node itself,
+                                // one at a time, cached in
+                                // UiStore. Manual choices are
+                                // never candidates, so a lookup
+                                // can never overwrite them.
+                                if (autoFlag && !keepUrlTesting) {
+                                    scheduleExitGeoFlagLookup(
+                                        proxies.filter { proxy ->
+                                            !proxy.keepsPosition() &&
+                                                flagOverrides[proxy.name] == null &&
+                                                ProxyFlags.detect(proxy.name) == null &&
+                                                !ProxyFlags.hasFlagPrefix(proxy.title) &&
+                                                exitGeoCache[proxy.name] == null
+                                        }.map { it.name }
+                                    )
                                 }
 
                                 design.updateGroup(
@@ -746,6 +780,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         is ProxyDesign.Request.UrlTest -> {
                             launch {
                                 testingIndices.add(it.index)
+                                delayTestingCount++
 
                                 // Freeze the pre-test order for the
                                 // whole round (see frozenOrders).
@@ -787,6 +822,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     polling.cancel()
 
                                     testingIndices.remove(it.index)
+                                    delayTestingCount--
                                     unfreezeOrder(it.index, "delay")
 
                                     // No freshness bookkeeping needed
@@ -883,6 +919,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 design.setProxyTesting(it.index, it.name, true)
 
                                 testingIndices.add(it.index)
+                                delayTestingCount++
 
                                 try {
                                     withClash {
@@ -894,6 +931,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                     }
                                 } finally {
                                     testingIndices.remove(it.index)
+                                    delayTestingCount--
 
                                     design.setProxyTesting(it.index, it.name, false)
 
@@ -988,7 +1026,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         val overrides = uiStore.flagOverridesFor(activeUuidRef)
 
         return ProxyFlags.displayName(
-            name, overrides[name], uiStore.autoFlagFor(activeUuidRef)
+            name, overrides[name], uiStore.autoFlagFor(activeUuidRef),
+            uiStore.exitGeoEntryFor(activeUuidRef, name)?.countryCode
         )
     }
 
@@ -1479,9 +1518,11 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         val overrides = uiStore.flagOverridesFor(activeUuidRef)
         val manual = overrides[name]
         val detected = ProxyFlags.detect(name)
+            ?: uiStore.exitGeoEntryFor(activeUuidRef, name)?.countryCode
+                ?.takeIf { it.length == 2 }
         val detectedLabel = detected?.let {
             "${ProxyFlags.flagEmoji(it)} ${ProxyFlags.region(it)?.label ?: it}"
-        } ?: "识别不到（落地查询下版支持）"
+        } ?: "识别不到（长按「查看落地区域」查一次就会记住）"
         val currentLabel = when {
             manual == ProxyFlags.NONE -> "不要旗（手动）"
             manual != null ->
@@ -1597,9 +1638,56 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                         String.format(Locale.US, "%.2f MB/s", speed.mbps)
                     )
                 }
-                // Exit-IP lookup arrives with the second batch;
-                // the row is reserved so the layout does not move.
-                row("落地 IP", "下版支持查询")
+                // Landing region: cached result stays visible;
+                // the button queries through the node itself and
+                // updates the row (and the flag cache) in place.
+                val landingView = TextView(this@ProxyActivity).apply {
+                    textSize = 15f
+                    setPadding(0, dp(6), 0, dp(6))
+                }
+                fun showLanding(entry: ExitGeoEntry?) {
+                    landingView.text = if (entry == null) {
+                        "落地：还没查过"
+                    } else {
+                        "落地：${exitGeoSummary(entry)}"
+                    }
+                    landingView.setTextColor(
+                        exitGeoColor(entry?.cleanliness)
+                    )
+                }
+                showLanding(
+                    uiStore.exitGeoEntryFor(activeUuidRef, name)
+                )
+                layout.addView(landingView)
+                layout.addView(Button(this@ProxyActivity).apply {
+                    text = "查询落地区域"
+                    isAllCaps = false
+                    setOnClickListener {
+                        isEnabled = false
+                        text = "查询中…（经这个节点查，约几秒）"
+                        launch {
+                            val result = queryExitGeoAndCache(name)
+                            isEnabled = true
+                            text = "查询落地区域"
+                            if (result != null && result.succeeded) {
+                                showLanding(
+                                    uiStore.exitGeoEntryFor(
+                                        activeUuidRef, name
+                                    )
+                                )
+                                designRef?.requests?.trySend(
+                                    ProxyDesign.Request.ReloadAll
+                                )
+                            } else {
+                                designRef?.showToast(
+                                    "落地查询失败：" +
+                                        exitGeoErrorText(result),
+                                    ToastDuration.Long
+                                )
+                            }
+                        }
+                    }
+                })
 
                 if (params == null) {
                     layout.addView(TextView(this@ProxyActivity).apply {
@@ -1717,6 +1805,240 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         }
 
         return null
+    }
+
+    // ---- Exit-IP (landing region) lookup ----
+
+    // Queries through the node itself in the kernel (independent
+    // dials, selected node untouched) and caches a successful
+    // result in UiStore under the current profile. Returns null
+    // only on a transport-level failure.
+    private suspend fun queryExitGeoAndCache(name: String): ExitGeo? {
+        // Capture before the query: switching profiles mid-lookup
+        // must not cache this result under the new profile.
+        val profileUuid = activeUuidRef
+        val result = try {
+            withClash { queryExitGeo(name) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return null
+        }
+
+        if (result.succeeded) {
+            uiStore.recordExitGeo(
+                profileUuid, name,
+                ExitGeoEntry(
+                    countryCode = result.countryCode,
+                    country = result.country,
+                    city = result.city,
+                    isp = result.isp,
+                    timezone = result.timezone,
+                    ip = result.ip,
+                    cleanliness = result.cleanliness,
+                    cleanDetail = result.cleanDetail,
+                    voteDetail = result.voteDetail,
+                    checkedAt = result.checkedAt,
+                )
+            )
+        }
+
+        return result
+    }
+
+    private fun exitGeoErrorText(result: ExitGeo?): String = when {
+        result == null -> "和内核通信失败"
+        result.errorCode == "not_found" -> "当前配置里找不到这个节点"
+        result.errorCode == "unsupported" -> "这个节点不能拨号出去"
+        result.errorCode == "all_failed" ->
+            "几家查询源都连不上（节点可能不通）：${result.errorMessage}"
+        else -> result.errorMessage.ifEmpty { result.errorCode }
+    }
+
+    private fun exitGeoCleanLabel(cleanliness: String?): String =
+        when (cleanliness) {
+            "clean" -> "干净"
+            "fair" -> "一般"
+            "dirty" -> "不干净"
+            else -> "未知"
+        }
+
+    private fun exitGeoColor(cleanliness: String?): Int = when (cleanliness) {
+        "clean" -> Color.rgb(46, 125, 50)
+        "fair" -> Color.rgb(239, 108, 0)
+        "dirty" -> Color.rgb(198, 40, 40)
+        else -> Color.GRAY
+    }
+
+    private fun exitGeoSummary(entry: ExitGeoEntry): String {
+        val flag = ProxyFlags.flagEmoji(entry.countryCode)
+        val place = listOf(entry.country, entry.city)
+            .filter { it.isNotEmpty() }.distinct()
+            .joinToString(" · ")
+        val parts = mutableListOf<String>()
+
+        if (place.isNotEmpty())
+            parts.add("$flag $place".trim())
+        if (entry.ip.isNotEmpty())
+            parts.add(entry.ip)
+        parts.add(exitGeoCleanLabel(entry.cleanliness))
+
+        return parts.joinToString(" · ")
+    }
+
+    // Long-press entry: fresh lookup with a progress dialog, then
+    // flag + country/city/ISP/timezone/exit IP, cleanliness in
+    // color with its voting basis. A failed lookup falls back to
+    // the cached result when there is one.
+    private fun showExitGeo(name: String) {
+        val progress = AlertDialog.Builder(this)
+            .setTitle("查看落地区域")
+            .setMessage("正在经「$name」查询出口…\n" +
+                "几家查询源并行查，约几秒，不会切换当前节点。")
+            .setNegativeButton("取消", null)
+            .create()
+        progress.show()
+
+        launch {
+            val result = queryExitGeoAndCache(name)
+
+            if (!progress.isShowing)
+                return@launch
+            progress.dismiss()
+
+            val cached = uiStore.exitGeoEntryFor(activeUuidRef, name)
+            val density = resources.displayMetrics.density
+            fun dp(value: Int) = (value * density).toInt()
+
+            val layout = LinearLayout(this@ProxyActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24), dp(12), dp(24), dp(8))
+            }
+
+            fun line(text: String, size: Float = 15f, color: Int? = null) {
+                layout.addView(TextView(this@ProxyActivity).apply {
+                    this.text = text
+                    textSize = size
+                    setPadding(0, dp(4), 0, dp(4))
+                    if (color != null)
+                        setTextColor(color)
+                })
+            }
+
+            if (result == null || !result.succeeded) {
+                line("查询失败：${exitGeoErrorText(result)}")
+                if (cached != null) {
+                    line(
+                        "下面是上次查到的结果：",
+                        color = Color.GRAY,
+                    )
+                }
+            }
+
+            val entry = cached
+
+            if (entry != null) {
+                val flag = ProxyFlags.flagEmoji(entry.countryCode)
+                val place = listOf(entry.country, entry.city)
+                    .filter { it.isNotEmpty() }.distinct()
+                    .joinToString(" · ")
+
+                line("$flag $place".trim(), size = 20f)
+                if (entry.ip.isNotEmpty())
+                    line("出口 IP：${entry.ip}")
+                if (entry.isp.isNotEmpty())
+                    line("运营商：${entry.isp}")
+                if (entry.timezone.isNotEmpty())
+                    line("时区：${entry.timezone}")
+                line(
+                    "干净程度：${exitGeoCleanLabel(entry.cleanliness)}",
+                    size = 17f,
+                    color = exitGeoColor(entry.cleanliness),
+                )
+                if (entry.cleanDetail.isNotEmpty())
+                    line("依据：${entry.cleanDetail}", color = Color.GRAY)
+                if (entry.voteDetail.isNotEmpty())
+                    line("国家投票：${entry.voteDetail}", color = Color.GRAY)
+                if (result != null && result.succeeded) {
+                    line(
+                        "查询源返回 ${result.sourcesOk}/${result.sourcesTotal} 家" +
+                            if (result.connectionType.isNotEmpty()) {
+                                "，主查连接类型 ${result.connectionType}"
+                            } else {
+                                ""
+                            },
+                        color = Color.GRAY,
+                    )
+                }
+            }
+
+            AlertDialog.Builder(this@ProxyActivity)
+                .setTitle("落地区域")
+                .setView(ScrollView(this@ProxyActivity).apply {
+                    addView(layout)
+                })
+                .setPositiveButton("关闭", null)
+                .show()
+
+            if (result != null && result.succeeded) {
+                // Flag may have been filled in by this lookup.
+                designRef?.requests?.trySend(
+                    ProxyDesign.Request.ReloadAll
+                )
+            }
+        }
+    }
+
+    // Automatic flag fill-in: nodes whose name says nothing are
+    // looked up one at a time (concurrency 1), pausing while a
+    // delay or speed test runs, and a failure is not retried this
+    // session. Successes land in UiStore and the list reloads so
+    // the flag appears; manual flag choices are never candidates
+    // (filtered by the caller), so they are never overwritten.
+    private fun scheduleExitGeoFlagLookup(names: List<String>) {
+        val fresh = names.filter {
+            it !in exitGeoQueued && it !in exitGeoFailed
+        }
+
+        if (fresh.isEmpty())
+            return
+
+        exitGeoQueued.addAll(fresh)
+
+        if (exitGeoJob?.isActive == true)
+            return
+
+        exitGeoJob = launch {
+            try {
+                while (exitGeoQueued.isNotEmpty()) {
+                    // Mutual exclusion with delay/speed tests.
+                    while (delayTestingCount > 0 ||
+                        speedRun?.finished == false
+                    ) {
+                        delay(1000)
+                    }
+
+                    val name = exitGeoQueued.first()
+                    exitGeoQueued.remove(name)
+
+                    // Profile may have switched while queued;
+                    // the cache is keyed by profile, and a stale
+                    // name simply fails lookup and is dropped.
+                    val result = queryExitGeoAndCache(name)
+
+                    if (result != null && result.succeeded) {
+                        designRef?.requests?.trySend(
+                            ProxyDesign.Request.ReloadAll
+                        )
+                    } else {
+                        exitGeoFailed.add(name)
+                    }
+                }
+            } catch (e: CancellationException) {
+                exitGeoQueued.clear()
+                throw e
+            }
+        }
     }
 
     // ---- Real speed test ----
@@ -2362,6 +2684,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     onSpeedTest = { startSpeedTestSingle(node) },
                     onNodeInfo = { showNodeInfo(node) },
                     onEditFlag = { showFlagEditor(node) },
+                    onExitGeo = { showExitGeo(node) },
                 ) { front ->
                     applyDialerProxy(design, node, front)
                 }
@@ -2434,6 +2757,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         onSpeedTest: () -> Unit,
         onNodeInfo: () -> Unit,
         onEditFlag: () -> Unit,
+        onExitGeo: () -> Unit,
         onPick: (String?) -> Unit,
     ) {
         val density = resources.displayMetrics.density
@@ -2499,7 +2823,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
             // Per-node entries merged into this one long-press
             // menu, always on top (no new gesture, no stacked
-            // dialogs): real speed test, node info, flag edit.
+            // dialogs): real speed test, node info, landing
+            // region, flag edit.
             fun topButton(label: String, action: () -> Unit) =
                 Button(this).apply {
                     text = label
@@ -2516,16 +2841,27 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     }
                 }
 
-            listLayout.addView(LinearLayout(this).apply {
+            fun topRow(
+                first: Pair<String, () -> Unit>,
+                second: Pair<String, () -> Unit>,
+            ) = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply { bottomMargin = dp(8) }
-                addView(topButton("测真实速度", onSpeedTest))
-                addView(topButton("查看节点具体信息", onNodeInfo))
-                addView(topButton("修改国旗", onEditFlag))
-            })
+                addView(topButton(first.first, first.second))
+                addView(topButton(second.first, second.second))
+            }
+
+            listLayout.addView(topRow(
+                "测真实速度" to onSpeedTest,
+                "查看节点具体信息" to onNodeInfo,
+            ))
+            listLayout.addView(topRow(
+                "查看落地区域" to onExitGeo,
+                "修改国旗" to onEditFlag,
+            ))
 
             // "No front" stays reachable whatever the search says.
             listLayout.addView(choiceButton(noneLabel, null))

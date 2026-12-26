@@ -19,6 +19,10 @@ interface IClashManager {
     fun closeConnection(id: String): Boolean
     fun closeConnectionsByHost(host: String, destinationIP: String): Int
 
+    // Exit-IP lookup through one named proxy; blocking in the
+    // kernel (parallel sources, 8s each), never switches nodes.
+    fun queryExitGeo(name: String): ExitGeo
+
     // Real download speed test: one at a time, poll for progress,
     // cancel stops immediately. See SpeedTestState error codes.
     fun startSpeedTest(name: String, url: String, durationSec: Int): Boolean

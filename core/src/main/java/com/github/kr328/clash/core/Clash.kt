@@ -162,6 +162,16 @@ object Clash {
         return Bridge.nativeCloseConnectionsByHost(host, destinationIP)
     }
 
+    // Exit-IP lookup through one named proxy (provider proxies
+    // included, a group name resolves to its current leaf in the
+    // kernel). Blocking: seven sources in parallel, 8s budget
+    // each, independent dials -- the selected node never changes.
+    // Call off the UI thread.
+    fun queryExitGeo(name: String): ExitGeo {
+        return ConfigurationOverrideJson
+            .decodeFromString(ExitGeo.serializer(), Bridge.nativeQueryExitGeo(name))
+    }
+
     // Real download speed test through one named proxy (provider
     // proxies included, pass the leaf node name for sub-groups).
     // One test at a time: start returns false while another test

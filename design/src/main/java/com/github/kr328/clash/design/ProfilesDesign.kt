@@ -32,6 +32,9 @@ class ProfilesDesign(context: Context) : Design<ProfilesDesign.Request>(context)
     sealed class Request {
         object UpdateAll : Request()
         object Create : Request()
+        object LocalNodes : Request()
+        object FallbackProfile : Request()
+        data class ExtraNodes(val profile: Profile) : Request()
         data class Active(val profile: Profile) : Request()
         data class Update(val profile: Profile) : Request()
         data class Edit(val profile: Profile) : Request()
@@ -184,6 +187,20 @@ class ProfilesDesign(context: Context) : Design<ProfilesDesign.Request>(context)
 
     fun requestCreate() {
         requests.trySend(Request.Create)
+    }
+
+    fun requestLocalNodes() {
+        requests.trySend(Request.LocalNodes)
+    }
+
+    fun requestFallbackProfile() {
+        requests.trySend(Request.FallbackProfile)
+    }
+
+    fun requestExtraNodes(dialog: Dialog, profile: Profile) {
+        requests.trySend(Request.ExtraNodes(profile))
+
+        dialog.dismiss()
     }
 
     private fun requestActive(profile: Profile) {

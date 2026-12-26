@@ -6,9 +6,9 @@ import java.net.URLEncoder
 // Automatic flag prefix for proxy display names (v21, from the
 // FlClash mod). Only the display name changes; the real proxy
 // name used everywhere else is untouched. Detection is by name
-// keywords for 30 regions; nodes whose name says nothing get no
-// flag for now (exit-IP lookup is planned with the second batch
-// and will fill those in). A manual choice per profile + proxy
+// keywords for 30 regions; nodes whose name says nothing fall
+// back to the cached exit-IP country code (looked up through the
+// node itself, see ExitGeoFormat). A manual choice per profile + proxy
 // (a region code, or NONE for "no flag") always wins over
 // detection and is stored in UiStore, so WebDAV backup carries it.
 object ProxyFlags {
@@ -115,15 +115,19 @@ object ProxyFlags {
 
     // Effective flag code for display: manual override first
     // (NONE means explicitly no flag), then name detection when
-    // auto-flag is on for the profile.
+    // auto-flag is on for the profile, then the cached exit-IP
+    // country code for names that say nothing. A manual choice
+    // is never overwritten by a lookup result.
     fun effectiveCode(
         name: String,
         manualOverride: String?,
         autoEnabled: Boolean,
+        exitCountryCode: String? = null,
     ): String? = when {
         manualOverride == NONE -> null
         manualOverride != null -> manualOverride
         autoEnabled -> detect(name)
+            ?: exitCountryCode?.takeIf { it.length == 2 }
         else -> null
     }
 
@@ -133,9 +137,11 @@ object ProxyFlags {
         name: String,
         manualOverride: String?,
         autoEnabled: Boolean,
+        exitCountryCode: String? = null,
     ): String {
-        val code = effectiveCode(name, manualOverride, autoEnabled)
-            ?: return name
+        val code = effectiveCode(
+            name, manualOverride, autoEnabled, exitCountryCode
+        ) ?: return name
 
         if (manualOverride == null && hasFlagPrefix(name))
             return name

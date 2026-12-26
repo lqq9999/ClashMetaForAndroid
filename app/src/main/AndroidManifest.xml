@@ -198,6 +198,16 @@
             android:exported="false"
             android:label="@string/connections" />
         <activity
+            android:name=".LocalNodesActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/add_nodes_subscriptions" />
+        <activity
+            android:name=".ExtraNodesSelectActivity"
+            android:configChanges="uiMode"
+            android:exported="false"
+            android:label="@string/include_extra_nodes" />
+        <activity
             android:name=".FilesActivity"
             android:configChanges="uiMode"
             android:exported="false"

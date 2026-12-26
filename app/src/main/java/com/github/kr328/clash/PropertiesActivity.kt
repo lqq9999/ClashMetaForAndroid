@@ -7,7 +7,9 @@ import com.github.kr328.clash.design.PropertiesDesign
 import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.design.util.showExceptionToast
 import com.github.kr328.clash.service.model.Profile
+import com.github.kr328.clash.util.ClipboardPaste
 import com.github.kr328.clash.util.withProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -29,6 +31,35 @@ class PropertiesActivity : BaseActivity<PropertiesDesign>() {
         design.profile = original
 
         setContentDesign(design)
+
+        // Adding a profile by link (NewProfile -> URL): fill the
+        // clipboard URL in when the user allowed it (asked once,
+        // refusal means never read). Never auto-submits; the
+        // filled value counts as the initial value so leaving
+        // without saving does not prompt.
+        if (original.type == Profile.Type.Url &&
+            original.source.isBlank()
+        ) {
+            window.decorView.post {
+                launch {
+                    try {
+                        ClipboardPaste.maybeFill(
+                            this@PropertiesActivity, uiStore,
+                        ) { url ->
+                            if (design.profile.source.isBlank()) {
+                                design.profile =
+                                    design.profile.copy(source = url)
+                                original = original.copy(source = url)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Clipboard is a convenience only.
+                    }
+                }
+            }
+        }
 
         defer {
             canceled = true

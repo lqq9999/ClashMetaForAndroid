@@ -85,6 +85,10 @@ class ClashManager(private val context: Context) : IClashManager,
         return Clash.closeConnectionsByHost(host, destinationIP)
     }
 
+    override fun queryExitGeo(name: String): ExitGeo {
+        return Clash.queryExitGeo(name)
+    }
+
     override fun startSpeedTest(name: String, url: String, durationSec: Int): Boolean {
         return Clash.startSpeedTest(name, url, durationSec)
     }

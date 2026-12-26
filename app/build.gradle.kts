@@ -27,6 +27,10 @@ dependencies {
     implementation(libs.quickie.bundled)
     implementation(libs.androidx.activity.ktx)
     implementation(libs.okhttp)
+    // Extra nodes: core keeps node objects as kotlinx JsonObject
+    // but declares this as implementation, which is not exposed
+    // on the app compile classpath.
+    implementation(libs.kotlin.serialization.json)
 }
 
 tasks.getByName("clean", type = Delete::class) {

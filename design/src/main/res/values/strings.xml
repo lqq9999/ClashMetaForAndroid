@@ -405,4 +405,7 @@
     <string name="proxy_search_hint">Search proxies in this group</string>
     <string name="proxy_search_clear">Clear</string>
     <string name="auto_flag">Auto Flag (This Profile)</string>
+    <string name="add_nodes_subscriptions">Add Nodes/Subscriptions</string>
+    <string name="add_fallback_profile">Add Built-in Fallback Profile</string>
+    <string name="include_extra_nodes">Include Extra Nodes</string>
 </resources>

@@ -4,12 +4,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import com.github.kr328.clash.common.constants.Intents
 import com.github.kr328.clash.common.util.intent
 import com.github.kr328.clash.common.util.setUUID
 import com.github.kr328.clash.common.util.ticker
 import com.github.kr328.clash.design.ProfilesDesign
 import com.github.kr328.clash.design.ui.ToastDuration
 import com.github.kr328.clash.service.model.Profile
+import com.github.kr328.clash.util.FallbackProfile
 import com.github.kr328.clash.util.withProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +56,29 @@ class ProfilesActivity : BaseActivity<ProfilesDesign>() {
                     when (it) {
                         ProfilesDesign.Request.Create ->
                             startActivity(NewProfileActivity::class.intent)
+                        ProfilesDesign.Request.LocalNodes ->
+                            startActivity(LocalNodesActivity::class.intent)
+                        ProfilesDesign.Request.FallbackProfile -> {
+                            try {
+                                FallbackProfile.createFallbackProfile(this@ProfilesActivity)
+                                design.showToast(
+                                    "已生成内置保底配置，长按它勾选包含额外节点即可使用",
+                                    ToastDuration.Long
+                                )
+                                design.fetch()
+                            } catch (e: Exception) {
+                                design.showToast(
+                                    "生成保底配置失败：${e.message}",
+                                    ToastDuration.Long
+                                )
+                            }
+                        }
+                        is ProfilesDesign.Request.ExtraNodes ->
+                            startActivity(
+                                ExtraNodesSelectActivity::class.intent
+                                    .setUUID(it.profile.uuid)
+                                    .putExtra(Intents.EXTRA_NAME, it.profile.name)
+                            )
                         ProfilesDesign.Request.UpdateAll -> {
                             try {
                                 val targets = withProfile {
