@@ -394,7 +394,7 @@
     <string name="sort_combined">Combined (Delay + Speed)</string>
     <string name="sort_pinned_combined">Manual Pinned + Combined</string>
     <string name="sort_speed">Real Speed</string>
-    <string name="combined_select">Combined Auto Select (only when clearly better, 10 min cooldown per group)</string>
+    <string name="combined_select">Combined Auto Select\n(only when clearly better, 10 min cooldown per group)</string>
     <string name="speed_test">Real Speed Test</string>
     <string name="speed_test_all">Test Whole Group</string>
     <string name="speed_test_missing">Test Only Without Result</string>

@@ -1,7 +1,6 @@
 package com.github.kr328.clash
 
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -73,6 +72,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         var done: Int = 0
         var success: Int = 0
         val failures = mutableListOf<Pair<String, String>>()
+        // This round's successes (name -> peak MB/s), shown
+        // sorted fastest-first in the finished dialog.
+        val results = mutableListOf<Pair<String, Double>>()
         var currentName: String = ""
         var currentMbps: Double = 0.0
         var peakMbps: Double = 0.0
@@ -585,9 +587,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                 // stay exactly where the config put
                                 // them; real proxies are sorted
                                 // among their own slots (manual
-                                // top-pins in PinnedCombined mode
-                                // are the one exception: they form
-                                // a segment at the very front). The
+                                // top-pins are the one exception
+                                // in every mode: they form a
+                                // segment at the very front). The
                                 // all-nodes group (全部节点 / 所有节点)
                                 // is never sorted in any mode,
                                 // top-pins included: it keeps the
@@ -612,8 +614,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                                             rank[it.name] ?: Int.MAX_VALUE
                                         }
                                     }
-                                    sort == ProxySortMode.Default ||
-                                        isAllNodes -> visible
+                                    isAllNodes -> visible
+                                    sort == ProxySortMode.Default &&
+                                        pinnedList.isEmpty() -> visible
                                     else -> sortKeepingGroups(
                                         visible, sort, pinnedList, speedCache
                                     )
@@ -1343,7 +1346,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                 val info = TextView(this@ProxyActivity).apply {
                     text = buildString {
                         append("勾选要置顶的节点，置顶段内按这里的顺序排")
-                        append("（「手动置顶+综合」排序时生效）；")
+                        append("（任何排序方式都固定在最前）；")
                         append("置顶节点超时也不会被隐藏，任何排序方式都一样。")
                         if (groupName.contains("全部节点") ||
                             groupName.contains("所有节点")
@@ -2247,6 +2250,7 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
 
                     if (outcome.state.succeeded) {
                         run.success++
+                        run.results.add(name to outcome.state.peakMBps)
                         speedFailures.remove(name)
                         uiStore.recordProxySpeed(
                             run.profileUuid, name, outcome.state.peakMBps
@@ -2308,8 +2312,8 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
         return "$head：$counts"
     }
 
-    // Progress dialog: current node, x/y, live speed, and a red
-    // capsule stop button at the top right. Closing the dialog
+    // Progress dialog: current node, x/y, live speed, and a plain
+    // stop button at the top right. Closing the dialog
     // (or swipe-back) leaves the test running in background; the
     // menu entry reopens this dialog.
     private fun showSpeedProgressDialog() {
@@ -2327,12 +2331,6 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
             text = "停止"
             textSize = 14f
             isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.rgb(0xE5, 0x39, 0x35))
-            }
             minHeight = dp(36)
             setPadding(dp(18), dp(4), dp(18), dp(4))
             setOnClickListener {
@@ -2429,14 +2427,28 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     append(speedSummaryText(run))
                     if (run.note.isNotEmpty())
                         append("\n${run.note}")
+                    if (run.results.isNotEmpty()) {
+                        append("\n\n本轮结果（快到慢）：")
+                        run.results
+                            .sortedByDescending { it.second }
+                            .forEach { (name, mbps) ->
+                                append(
+                                    String.format(
+                                        Locale.US,
+                                        "\n· %s：%.2f MB/s",
+                                        name, mbps
+                                    )
+                                )
+                            }
+                    }
                     if (run.failures.isNotEmpty()) {
-                        append("\n\n失败原因：")
-                        run.failures.take(30).forEach { (name, reason) ->
+                        append("\n\n失败：")
+                        run.failures.forEach { (name, reason) ->
                             append("\n· $name：$reason")
                         }
-                        if (run.failures.size > 30)
-                            append("\n…等共 ${run.failures.size} 个")
                     }
+                    if (run.results.isEmpty() && run.failures.isEmpty())
+                        append("\n\n本轮没有测完的节点。")
                     append("\n\n取消或失败的节点保留原来的速度结果。")
                 }
             }
@@ -2796,11 +2808,18 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     text = label
                     textSize = 15f
                     isAllCaps = false
-                    minHeight = dp(52)
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    // Fixed equal height, single line: a wrapping
+                    // label must not make its button (or its row
+                    // mate) taller than the others.
+                    isSingleLine = true
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER
+                    minHeight = 0
+                    minimumHeight = 0
+                    setPadding(dp(8), 0, dp(8), 0)
                     layoutParams = LinearLayout.LayoutParams(
-                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
-                    ).apply { marginEnd = dp(8) }
+                        0, dp(52), 1f
+                    )
                     setOnClickListener {
                         dialog.dismiss()
                         action()
@@ -2816,7 +2835,9 @@ class ProxyActivity : BaseActivity<ProxyDesign>() {
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                 ).apply { bottomMargin = dp(8) }
-                addView(topButton(first.first, first.second))
+                addView(topButton(first.first, first.second).apply {
+                    (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(8)
+                })
                 addView(topButton(second.first, second.second))
             }
 
@@ -2956,9 +2977,10 @@ private fun Proxy.toRankNode(
 
 // Sorts real proxies by [mode] within the slots they already
 // occupy, leaving nested groups and built-ins at their configured
-// positions. Manual top-pins in PinnedCombined mode are the one
-// exception: they form a segment at the very front in list order,
-// and the rest slot-sorts combined behind them.
+// positions. Manual top-pins are the one exception in every
+// sort mode: they form a segment at the very front in list
+// order, fixed there whatever the mode, and the rest slot-sorts
+// behind them (combined for PinnedCombined).
 private fun sortKeepingGroups(
     proxies: List<Proxy>,
     mode: ProxySortMode,
@@ -2967,15 +2989,21 @@ private fun sortKeepingGroups(
 ): List<Proxy> {
     val now = System.currentTimeMillis()
 
-    if (mode == ProxySortMode.PinnedCombined && pinned.isNotEmpty()) {
+    if (pinned.isNotEmpty()) {
         val byName = proxies.associateBy { it.name }
         val pinnedProxies = pinned.mapNotNull { byName[it] }
             .filter { !it.keepsPosition() }
         val pinnedNames = pinnedProxies.map { it.name }.toSet()
         val rest = proxies.filter { it.name !in pinnedNames }
 
+        val restMode = if (mode == ProxySortMode.PinnedCombined) {
+            ProxySortMode.Combined
+        } else {
+            mode
+        }
+
         return pinnedProxies + sortKeepingGroups(
-            rest, ProxySortMode.Combined, emptyList(), speedCache
+            rest, restMode, emptyList(), speedCache
         )
     }
 

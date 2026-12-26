@@ -303,7 +303,7 @@
     <string name="sort_combined">综合（延迟+真实速度）</string>
     <string name="sort_pinned_combined">手动置顶+综合</string>
     <string name="sort_speed">真实速度</string>
-    <string name="combined_select">综合自动选择（明显更好才切，每组冷却10分钟）</string>
+    <string name="combined_select">综合自动选择\n（明显更好才切，每组冷却10分钟）</string>
     <string name="speed_test">真实速度测速</string>
     <string name="speed_test_all">当前组全测</string>
     <string name="speed_test_missing">只测没结果的</string>

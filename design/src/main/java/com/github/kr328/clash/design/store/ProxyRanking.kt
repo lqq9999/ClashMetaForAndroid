@@ -210,17 +210,32 @@ object ProxyRanking {
     }
 
     // Sort real nodes by [mode]. [pinned] is the manual top-pin
-    // list for the group; it only affects position in
-    // PinnedCombined mode (pinned nodes first, in list order, the
-    // rest combined). Hide-timeout exemption for pinned nodes is
-    // separate and applies in every mode (see visibleAfterHide).
-    // Default keeps the input (configured) order.
+    // list for the group: pinned nodes stay fixed at the front in
+    // list order in every mode, the rest sorts by [mode] behind
+    // them (combined for PinnedCombined). Hide-timeout exemption
+    // for pinned nodes is separate (see visibleAfterHide).
+    // Default keeps the input (configured) order for the rest.
     fun sortNodes(
         mode: ProxySortMode,
         nodes: List<RankNode>,
         pinned: List<String>,
         now: Long,
-    ): List<RankNode> = when (mode) {
+    ): List<RankNode> {
+        if (pinned.isNotEmpty()) {
+            val byName = nodes.associateBy { it.name }
+            val pinnedNodes = pinned.mapNotNull { byName[it] }
+            val pinnedNames = pinnedNodes.map { it.name }.toSet()
+            val rest = nodes.filter { it.name !in pinnedNames }
+            val restMode = if (mode == ProxySortMode.PinnedCombined) {
+                ProxySortMode.Combined
+            } else {
+                mode
+            }
+
+            return pinnedNodes + sortNodes(restMode, rest, emptyList(), now)
+        }
+
+        return when (mode) {
         ProxySortMode.Default -> nodes
         ProxySortMode.Name -> nodes.sortedBy { it.name.lowercase() }
         ProxySortMode.Delay -> nodes.sortedWith(
@@ -247,14 +262,8 @@ object ProxyRanking {
                 .thenBy { if (it.alive) it.delay else Int.MAX_VALUE }
                 .thenBy { it.name.lowercase() }
         )
-        ProxySortMode.Combined -> combinedOrder(nodes, now)
-        ProxySortMode.PinnedCombined -> {
-            val byName = nodes.associateBy { it.name }
-            val pinnedNodes = pinned.mapNotNull { byName[it] }
-            val pinnedNames = pinnedNodes.map { it.name }.toSet()
-            val rest = nodes.filter { it.name !in pinnedNames }
-
-            pinnedNodes + combinedOrder(rest, now)
+        ProxySortMode.Combined,
+        ProxySortMode.PinnedCombined -> combinedOrder(nodes, now)
         }
     }
 

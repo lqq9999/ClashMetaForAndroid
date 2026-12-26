@@ -32,6 +32,39 @@ class ProxyPageAdapter(
     // page holders, and a recycled page must not be kept alive here.
     private val boundPages = mutableSetOf<WeakReference<RecyclerView>>()
 
+    // The search row only reserves list top padding while it is
+    // expanded via the magnifier; collapsed it takes no height.
+    private var searchBarVisible = false
+
+    private fun headerTop(): Int {
+        val context = config.context
+        var top = context.getPixels(R.dimen.toolbar_height) +
+            context.getPixels(R.dimen.tab_layout_height)
+
+        if (searchBarVisible)
+            top += context.getPixels(R.dimen.proxy_search_bar_height)
+
+        return top
+    }
+
+    fun setSearchBarVisible(visible: Boolean) {
+        if (searchBarVisible == visible)
+            return
+
+        searchBarVisible = visible
+
+        boundPages.removeAll { it.get() == null }
+        boundPages.mapNotNull { it.get() }.forEach { recyclerView ->
+            recyclerView.setPaddingRelative(
+                0,
+                surface.insets.top + headerTop(),
+                0,
+                surface.insets.bottom
+            )
+            recyclerView.requestLayout()
+        }
+    }
+
     val states = List(adapters.size) { ProxyPageState() }
 
     suspend fun updateAdapter(
@@ -173,11 +206,7 @@ class ProxyPageAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ProxyPageFactory.Holder {
         val holder = factory.newInstance()
 
-        val toolbarHeight = config.context.getPixels(R.dimen.toolbar_height)
-        val tabHeight = config.context.getPixels(R.dimen.tab_layout_height)
-        val searchHeight = config.context.getPixels(R.dimen.proxy_search_bar_height)
-
-        holder.recyclerView.bindInsets(surface, toolbarHeight + tabHeight + searchHeight)
+        holder.recyclerView.bindInsets(surface, top = { headerTop() })
         holder.recyclerView.addScrolledToBottomObserver { view, bottom ->
             val position = view.position
             val state = states[position]

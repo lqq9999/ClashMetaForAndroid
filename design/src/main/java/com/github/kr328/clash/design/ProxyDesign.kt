@@ -283,12 +283,16 @@ class ProxyDesign(
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE)
                     as InputMethodManager
 
+                val pageAdapter = binding.pagesView.adapter as? ProxyPageAdapter
+
                 if (binding.searchLayout.visibility == View.VISIBLE) {
                     binding.searchView.setText("")
                     binding.searchLayout.visibility = View.GONE
+                    pageAdapter?.setSearchBarVisible(false)
                     imm.hideSoftInputFromWindow(binding.searchView.windowToken, 0)
                 } else {
                     binding.searchLayout.visibility = View.VISIBLE
+                    pageAdapter?.setSearchBarVisible(true)
                     binding.searchView.requestFocus()
                     imm.showSoftInput(binding.searchView, InputMethodManager.SHOW_IMPLICIT)
                 }
