@@ -10,10 +10,6 @@
                 android:id="@+id/hide_timeout"
                 android:checkable="true"
                 android:title="@string/hide_timeout" />
-            <item
-                android:id="@+id/auto_flag"
-                android:checkable="true"
-                android:title="@string/auto_flag" />
         </menu>
     </item>
     <item android:title="@string/mode">
@@ -74,6 +70,10 @@
         android:id="@+id/combined_select"
         android:checkable="true"
         android:title="@string/combined_select" />
+    <item
+        android:id="@+id/auto_flag"
+        android:checkable="true"
+        android:title="@string/auto_flag" />
     <item
         android:id="@+id/delay_test_settings"
         android:title="@string/delay_test_settings" />
